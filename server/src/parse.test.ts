@@ -36,7 +36,7 @@ const inventory = async (stage: 'inventory' | 'pending' | 'project', materials: 
   (await scenario(server, signedIn).at(stage, { materials, stayTrio: 'answered' })).reached;
 
 describe('the vat_invoice/einvoice layout on @baox/fixtures', () => {
-  it('parses m01, m03, m05 and r201 into their face fields; m06 and m12 stay unrecognised', async () => {
+  it('parses m01, m03, m05 and r201 into their face fields; m06 parses via the generic itinerary layout and pairs with m05; m12 stays unrecognised', async () => {
     await useParser(inlineExecutor());
     const snapshot = await inventory('pending', ['m01', 'm02', 'm03', 'm05', 'm06', 'm12', 'r201']);
 
@@ -89,14 +89,19 @@ describe('the vat_invoice/einvoice layout on @baox/fixtures', () => {
       totalAmount: '48.98',
     });
 
-    for (const prefix of ['m06', 'm12']) {
-      const material = byFileName(snapshot, sample(prefix).name);
-      expect(material).toMatchObject({ kind: null, layout: null, role: 'pending', status: 'pending', fields: [] });
-      expect(material.pendingItemIds).toHaveLength(1);
-      expect(snapshot.inventory.ungroupedMaterialIds).toContain(material.materialId);
-    }
-    // m03, m05 and r201 are ride-hailing invoices without itineraries: no expense city, so each waits on ride_itinerary_missing (#188).
-    expect(snapshot.inventory.summary).toMatchObject({ materialCount: 7, okCount: 2, pendingMaterialCount: 5, voucherCount: 1, openPendingItemCount: 5 });
+    // The 曹操 own-face itinerary (m06) now parses via the generic L1 itinerary band (#479) and pairs with m05.
+    const caocaoItinerary = byFileName(snapshot, sample('m06').name);
+    expect(caocaoItinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', role: 'reference', status: 'ok', pendingItemIds: [], linkedMaterialIds: [caocao.materialId] });
+    expect(caocao).toMatchObject({ status: 'ok', pendingItemIds: [], linkedMaterialIds: [caocaoItinerary.materialId] });
+
+    const supplies = byFileName(snapshot, sample('m12').name);
+    expect(supplies).toMatchObject({ kind: null, layout: null, role: 'pending', status: 'pending', fields: [] });
+    expect(supplies.pendingItemIds).toHaveLength(1);
+    expect(snapshot.inventory.ungroupedMaterialIds).toContain(supplies.materialId);
+
+    // m03 and r201 are ride-hailing invoices without itineraries: no expense city, so each waits on ride_itinerary_missing (#188).
+    // m12 is an unrecognised office-supplies invoice.
+    expect(snapshot.inventory.summary).toMatchObject({ materialCount: 7, okCount: 4, pendingMaterialCount: 3, voucherCount: 2, referenceCount: 2, openPendingItemCount: 3 });
     // Unrecognised materials leave 待确认项 open: the task moves on to pending items.
     expect(snapshot.stage).toBe('pending');
     expect(snapshot.step.kind).toBe('answer_pending');

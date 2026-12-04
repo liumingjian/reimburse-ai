@@ -1,4 +1,17 @@
 {
-  "about": "@baox/fixtures m06: a Caocao (曹操出行, a ride-hailing platform) itinerary, not a v1 layout. @baox/fixtures is synthetic, so the capture is unredacted.",
-  "outcome": "unrecognised"
+  "about": "@baox/fixtures m06: a Caocao (曹操出行) own-face itinerary, recognised via the generic header-driven L1 parser (#479). @baox/fixtures is synthetic, so the capture is unredacted.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/generic",
+  "facts": {
+    "applyDate": "2026-08-11",
+    "segmentCount": "1",
+    "itineraryTotal": "38.40",
+    "segments[0].date": "2026-08-11",
+    "segments[0].time": "14:05",
+    "segments[0].carType": "舒适型",
+    "segments[0].city": "上海市",
+    "segments[0].origin": "浦东机场",
+    "segments[0].destination": "张江",
+    "segments[0].amount": "38.40"
+  }
 }

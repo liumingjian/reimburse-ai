@@ -4,8 +4,9 @@ import { layoutId, type Candidate, type Finding, type Layout } from './layout';
 import { cluesOf, type Clues } from './clues';
 import { SLOTS } from './slots';
 
-// Hard-anchor dispatch (ADR-0017): exactly one recognising layout parses; none → unrecognised; several → ambiguous,
-// which the inventory view turns into a blocking 待确认项. First match never wins.
+// Hard-anchor dispatch in two explicit priority bands (ADR-0017, amended by ADR-0044): exact layouts run first
+// (exactly one parses; several → ambiguous); generic rule parsers run only when zero exact layouts match (several →
+// ambiguous); none in either band → unrecognised. Within a band, first match never wins.
 //
 // The parser outcome is `recognised | unrecognised | failed{retryable}`; `ambiguous` is the dispatch result for
 // several matches. Outcomes are stored as JSON facts (`parse_result.detail`), so keep them plain data.
@@ -32,10 +33,10 @@ export type Ambiguous = { outcome: 'ambiguous'; layouts: { id: string; label: st
 export type Failed = { outcome: 'failed'; retryable: boolean; reason: string };
 export type ParseOutcome = Recognised | Unrecognised | Ambiguous | Failed;
 
-export function dispatch(doc: ParseDoc, layouts: readonly Layout[]): ParseOutcome {
-  const matches = layouts.filter((layout) => layout.recognise(doc));
+function resolveBand(doc: ParseDoc, band: readonly Layout[]): ParseOutcome | null {
+  const matches = band.filter((layout) => layout.recognise(doc));
   const [layout] = matches;
-  if (!layout) return { outcome: 'unrecognised', reason: 'no_layout', clues: cluesOf(doc) };
+  if (!layout) return null;
   if (matches.length > 1) {
     return {
       outcome: 'ambiguous',
@@ -49,6 +50,12 @@ export function dispatch(doc: ParseDoc, layouts: readonly Layout[]): ParseOutcom
     };
   }
   return parseWith(layout, doc);
+}
+
+export function dispatch(doc: ParseDoc, layouts: readonly Layout[]): ParseOutcome {
+  const exact = layouts.filter((layout) => (layout.band ?? 'exact') === 'exact');
+  const generic = layouts.filter((layout) => layout.band === 'generic');
+  return resolveBand(doc, exact) ?? resolveBand(doc, generic) ?? { outcome: 'unrecognised', reason: 'no_layout', clues: cluesOf(doc) };
 }
 
 function parseWith(layout: Layout, doc: ParseDoc): Recognised {
