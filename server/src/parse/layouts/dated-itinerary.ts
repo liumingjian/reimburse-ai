@@ -3,12 +3,77 @@ import type { ParseDoc, TextObservation } from '../doc';
 import { evidenceRef, ruleSource, type Candidate, type Finding, type LayoutResult } from '../layout';
 import { cellRaw, cellText, type ItineraryTable } from './itinerary-table';
 
-// Baidu and Ruqi print full dates in wrapped trip cells. Their layouts own titles, headers and summary extraction;
-// this reader adopts the table only when every declared trip has a valid date, positive amount and exact total.
+// Baidu, Ruqi, and generic itineraries share positioned table parsing and all-or-nothing leg adoption: every declared
+// trip must have contiguous 序号 1..n, a valid date, a positive amount, complete origin/destination routes, and per-leg
+// amounts summing to the declared total to the cent.
 export type DatedColumn = 'time' | 'carrier' | 'carType' | 'city' | 'origin' | 'destination' | 'distance' | 'amount';
 export type ItinerarySummary = { count: number; total: number; observations: readonly TextObservation[] };
+export type DateRange = { from: string; to: string };
 
-const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)$/;
+const WEEKDAY = '(?:\\(?(?:周|星期)[一二三四五六日天]\\)?)';
+const CLOCK = '((?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?)';
+const FULL_DATE_SPACED = new RegExp(`^(\\d{4})([-/.])(\\d{1,2})\\2(\\d{1,2})(?:(?:\\s+${WEEKDAY})?(?:[T\\s]+${CLOCK})?(?:\\s*${WEEKDAY})?)?$`);
+const FULL_DATE_CN_SPACED = new RegExp(`^(\\d{4})年(\\d{1,2})月(\\d{1,2})日(?:(?:\\s*${WEEKDAY})?(?:\\s*${CLOCK})?(?:\\s*${WEEKDAY})?)?$`);
+const FULL_DATE_COMPACT = new RegExp(`^(\\d{4})([-/.])(\\d{2})\\2(\\d{2})(?:${WEEKDAY}?T?${CLOCK}?${WEEKDAY}?)?$`);
+const MONTH_DAY_SPACED = new RegExp(`^(\\d{1,2})([-/.])(\\d{1,2})(?:(?:\\s+${WEEKDAY})?(?:[T\\s]+${CLOCK})?(?:\\s*${WEEKDAY})?)?$`);
+const MONTH_DAY_COMPACT = new RegExp(`^(\\d{2})([-/.])(\\d{2})(?:${WEEKDAY}?T?${CLOCK}?${WEEKDAY}?)?$`);
+
+type Undecided = 'no_range' | 'reversed' | 'outside' | 'ambiguous';
+const UNDECIDED: Readonly<Record<Undecided, (range: string) => string>> = {
+  no_range: () => '定不了年份：行程起止日期没读到',
+  reversed: (range) => `定不了年份：行程起止日期 ${range} 起止颠倒`,
+  outside: (range) => `不在行程起止日期 ${range} 内，定不了年份`,
+  ambiguous: (range) => `在行程起止日期 ${range} 内对得上不止一个年份，没有采用`,
+};
+
+type ParsedLegTime =
+  | { kind: 'explicit'; date: string; time?: string | undefined }
+  | { kind: 'derived'; date: string; time?: string | undefined }
+  | { kind: 'undecided'; monthDay: string; reason: Undecided }
+  | { kind: 'unreadable' };
+
+function yearFromRange(month: number, day: number, range: DateRange | null): { date: string } | { date: null; reason: Undecided } {
+  if (!range) return { date: null, reason: 'no_range' };
+  if (range.from > range.to) return { date: null, reason: 'reversed' };
+  const fits: string[] = [];
+  for (let year = Number(range.from.slice(0, 4)); year <= Number(range.to.slice(0, 4)); year += 1) {
+    const date = isoDate(year, month, day);
+    if (date && date >= range.from && date <= range.to) fits.push(date);
+  }
+  const [only] = fits;
+  if (fits.length === 1 && only) return { date: only };
+  return { date: null, reason: fits.length === 0 ? 'outside' : 'ambiguous' };
+}
+
+function parseLegTime(observations: readonly TextObservation[] | undefined, allowRangeYear: boolean, dateRange: DateRange | null): ParsedLegTime {
+  if (!observations?.length) return { kind: 'unreadable' };
+  const spaced = observations.map((o) => o.text.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
+  const compacted = cellText(observations);
+
+  const fullMatch = FULL_DATE_SPACED.exec(spaced) ?? FULL_DATE_COMPACT.exec(compacted);
+  if (fullMatch) {
+    const date = isoDate(Number(fullMatch[1]), Number(fullMatch[3]), Number(fullMatch[4]));
+    return date ? { kind: 'explicit', date, time: fullMatch[5] } : { kind: 'unreadable' };
+  }
+  const cnMatch = FULL_DATE_CN_SPACED.exec(spaced);
+  if (cnMatch) {
+    const date = isoDate(Number(cnMatch[1]), Number(cnMatch[2]), Number(cnMatch[3]));
+    return date ? { kind: 'explicit', date, time: cnMatch[4] } : { kind: 'unreadable' };
+  }
+  if (allowRangeYear) {
+    const mdMatch = MONTH_DAY_SPACED.exec(spaced) ?? MONTH_DAY_COMPACT.exec(compacted);
+    if (mdMatch) {
+      const month = Number(mdMatch[1]);
+      const day = Number(mdMatch[3]);
+      if (!isoDate(2024, month, day)) return { kind: 'unreadable' };
+      const resolved = yearFromRange(month, day, dateRange);
+      if (resolved.date !== null) return { kind: 'derived', date: resolved.date, time: mdMatch[4] };
+      const monthDay = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      return { kind: 'undecided', monthDay, reason: resolved.reason };
+    }
+  }
+  return { kind: 'unreadable' };
+}
 
 // Only an explicit municipal prefix counts; an address containing a city name later is not city evidence.
 function sameRouteCity(origin: string | null, destination: string | null): string | null {
@@ -17,32 +82,54 @@ function sameRouteCity(origin: string | null, destination: string | null): strin
   return from && !/(省|自治区|自治州|地区)/.test(from) && from === prefix(destination) ? from : null;
 }
 
-export function parseDatedItinerary(doc: ParseDoc, options: {
+export function parseDatedItinerary<C extends string = DatedColumn>(doc: ParseDoc, options: {
   name: string;
   label: string;
   version: string;
-  table: ItineraryTable<DatedColumn>;
+  table: ItineraryTable<C>;
   summary: ItinerarySummary | null;
   apply: { value: string; observations: readonly TextObservation[] } | null;
-  cityFromRoute?: boolean;
+  cityFromRoute?: boolean | 'fallback';
+  allowRangeYear?: boolean;
+  dateRange?: DateRange | null;
 }): LayoutResult {
   const { name, label: kindLabel, version, table, summary, apply } = options;
   const source = ruleSource('ride_itinerary', name);
   const candidates: Candidate[] = [];
   const findings: Finding[] = [];
-  const add = (key: string, value: string | null | undefined, observations: readonly TextObservation[], derived = false) => {
-    if (value) candidates.push({ key, value, source: derived ? ruleSource('ride_itinerary', name, 'city_from_endpoints') : source, parserVersion: version, evidence: derived ? 'derived' : 'explicit', refs: evidenceRef(observations) });
+  const add = (key: string, value: string | null | undefined, observations: readonly TextObservation[], derivation?: string) => {
+    if (value) {
+      candidates.push({
+        key,
+        value,
+        source: derivation ? ruleSource('ride_itinerary', name, derivation) : source,
+        parserVersion: version,
+        evidence: derivation ? 'derived' : 'explicit',
+        refs: evidenceRef(observations),
+      });
+    }
   };
   if (apply) add('applyDate', apply.value, apply.observations);
   if (summary) {
     add('segmentCount', String(summary.count), summary.observations);
     add('itineraryTotal', money(summary.total), summary.observations);
   }
+  const dateRange = options.dateRange ?? null;
+  const rangeText = dateRange ? `${dateRange.from} 至 ${dateRange.to}` : '';
   const legs = table.legs(doc).map(({ index, cells }) => {
-    const time = DATE_TIME.exec(cellText(cells.time));
-    const date = time ? isoDate(Number(time[1]), Number(time[2]), Number(time[3])) : null;
-    const amount = cents(cellText(cells.amount).replace(/元$/, ''));
-    return { index, cells, date, time: time?.[4], amount: amount !== null && amount > 0 ? amount : null };
+    const dated = cells as Partial<Record<DatedColumn, TextObservation[]>>;
+    const parsedTime = parseLegTime(dated.time, options.allowRangeYear ?? false, dateRange);
+    const amount = cents(cellText(dated.amount).replace(/元$/, ''));
+    const origin = cellRaw(dated.origin);
+    const destination = cellRaw(dated.destination);
+    return {
+      index,
+      cells: dated,
+      parsedTime,
+      origin,
+      destination,
+      amount: amount !== null && amount > 0 ? amount : null,
+    };
   });
   const refuse = (code: string, message: string) => findings.push({ kind: 'validation', code, message });
   if (!summary || summary.count <= 0 || legs.length !== summary.count) {
@@ -51,8 +138,10 @@ export function parseDatedItinerary(doc: ParseDoc, options: {
   legs.forEach((leg, i) => {
     const no = i + 1;
     if (leg.index !== no) refuse(`segment_index_unexpected.${no}`, `第 ${no} 段的序号读成了 ${leg.index}；整块不采用。`);
-    if (!leg.date) refuse(`segment_field_unreadable.${no}.date`, `第 ${no} 段的用车日期没读到有效值；整块不采用。`);
+    if (leg.parsedTime.kind === 'unreadable') refuse(`segment_field_unreadable.${no}.date`, `第 ${no} 段的用车日期没读到有效值；整块不采用。`);
+    else if (leg.parsedTime.kind === 'undecided') refuse(`segment_year_undecided.${no}`, `第 ${no} 段的上车日期 ${leg.parsedTime.monthDay} ${UNDECIDED[leg.parsedTime.reason](rangeText)}；整块不采用。`);
     if (leg.amount === null) refuse(`segment_field_unreadable.${no}.amount`, `第 ${no} 段的金额没读到；整块不采用。`);
+    if (!leg.origin || !leg.destination) refuse(`route_incomplete.${no}`, `第 ${no} 段的起点或终点没有完整读到，不能用半截路线。`);
   });
   if (summary && legs.length > 0 && legs.every((leg) => leg.amount !== null)) {
     const sum = legs.reduce((acc, leg) => acc + (leg.amount ?? 0), 0);
@@ -62,16 +151,21 @@ export function parseDatedItinerary(doc: ParseDoc, options: {
 
   legs.forEach((leg, i) => {
     const at = (field: string) => `segments[${i}].${field}`;
-    const origin = cellRaw(leg.cells.origin);
-    const destination = cellRaw(leg.cells.destination);
-    add(at('date'), leg.date, leg.cells.time ?? []);
-    add(at('time'), leg.time, leg.cells.time ?? []);
+    if (leg.parsedTime.kind === 'explicit' || leg.parsedTime.kind === 'derived') {
+      add(at('date'), leg.parsedTime.date, leg.cells.time ?? [], leg.parsedTime.kind === 'derived' ? 'year_from_range' : undefined);
+      add(at('time'), leg.parsedTime.time, leg.cells.time ?? []);
+    }
     for (const field of ['carrier', 'carType', 'origin', 'destination'] as const) add(at(field), cellRaw(leg.cells[field]), leg.cells[field] ?? []);
-    if (options.cityFromRoute) {
-      add(at('city'), sameRouteCity(origin, destination), [...(leg.cells.origin ?? []), ...(leg.cells.destination ?? [])], true);
-    } else add(at('city'), cellRaw(leg.cells.city), leg.cells.city ?? []);
+    const explicitCity = cellRaw(leg.cells.city);
+    if (options.cityFromRoute === true) {
+      add(at('city'), sameRouteCity(leg.origin, leg.destination), [...(leg.cells.origin ?? []), ...(leg.cells.destination ?? [])], 'city_from_endpoints');
+    } else if (options.cityFromRoute === 'fallback') {
+      if (explicitCity) add(at('city'), explicitCity, leg.cells.city ?? []);
+      else add(at('city'), sameRouteCity(leg.origin, leg.destination), [...(leg.cells.origin ?? []), ...(leg.cells.destination ?? [])], 'city_from_endpoints');
+    } else {
+      add(at('city'), explicitCity, leg.cells.city ?? []);
+    }
     add(at('amount'), leg.amount === null ? null : money(leg.amount), leg.cells.amount ?? []);
-    if (!origin || !destination) refuse(`route_incomplete.${i + 1}`, `第 ${i + 1} 段的起点或终点没有完整读到，不能用半截路线。`);
   });
   return { kindLabel, candidates, findings };
 }

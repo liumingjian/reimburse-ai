@@ -39,10 +39,15 @@ export type LayoutResult = {
   findings: Finding[];
 };
 
+export type LayoutBand = 'exact' | 'generic';
+
 export type Layout = {
   kind: MaterialKind;
   // Unique within the kind; `[a-z0-9_]+` (contract LAYOUT_NAME_PATTERN).
   name: string;
+  // Priority band within deterministic L1 dispatch (ADR-0044): exact layouts run before generic rules.
+  // Absent means 'exact'.
+  band?: LayoutBand;
   // Bump on any change to what `parse` extracts; stored with every candidate as `parserVersion`.
   version: string;
   // Shown when several layouts match one material.
