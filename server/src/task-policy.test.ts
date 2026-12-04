@@ -1,4 +1,4 @@
-import { CONFIRM_REVIEW_ERRORS, ERP_ACTION_ERRORS, EXECUTOR_NOT_PAIRED_CODE, HOME_CITY_ERRORS, PROJECT_ASSIGNMENT_ERRORS, REOPEN_UPLOAD_ERRORS, TASK_ACTIONS, type Blocker, type ReconcileBucket, type TaskAction } from '@baox/contract';
+import { CONFIRM_REVIEW_ERRORS, ERP_ACTION_ERRORS, EXECUTOR_NOT_PAIRED_CODE, HOME_CITY_ERRORS, PROJECT_ASSIGNMENT_ERRORS, REOPEN_UPLOAD_ERRORS, REPARSE_MATERIAL_ERRORS, TASK_ACTIONS, type Blocker, type ReconcileBucket, type TaskAction } from '@baox/contract';
 import { describe, expect, it } from 'vitest';
 import { NO_ERP, type ErpRecord, type ReconcileJudgement } from './erp/fill-state';
 import { ACTION_COPY, STALE_JOB, taskPolicy, type ActionName, type Admission, type ErpFacts, type TaskFacts } from './task-policy';
@@ -92,6 +92,24 @@ describe('taskPolicy: admit', () => {
     ['dining evidence while parsing', { ...run, parse: { waiting: 1, openPendingItems: 0, blockers: [] } }, false, 'change_dining_evidence', TOKEN, 'stale'],
     ['dining evidence after void', { ...clean, lifecycle: 'voided' }, false, 'change_dining_evidence', TOKEN, closed],
     ['stale dining evidence token beats void', { ...clean, lifecycle: 'voided' }, false, 'change_dining_evidence', 't.6', 'stale'],
+    // #484 per-material 「用 AI 重新识别」 (reparse_material)
+    ['reparse material on inventoried task with pending items', { ...run, parse: { waiting: 0, openPendingItems: 2, blockers: [] } }, false, 'reparse_material', TOKEN, 'ok'],
+    ['reparse material on clean inventoried task before confirmation', submitted, false, 'reparse_material', TOKEN, 'ok'],
+    ['reparse material when confirmation was invalidated before ERP', { ...submitted, confirmation: 'invalidated' }, false, 'reparse_material', TOKEN, 'ok'],
+    ['reparse material on inventoried task with cross-task blockers', { ...clean, parse: { waiting: 0, openPendingItems: 0, blockers: [blocker] } }, false, 'reparse_material', TOKEN, 'ok'],
+    ['reparse material refused before any inventory', { versionNo: 1, includedMaterialCount: 2 }, false, 'reparse_material', TOKEN, { code: 'not_ready', message: REPARSE_MATERIAL_ERRORS.notReady }],
+    ['reparse material refused before current version is inventoried', { ...clean, versionNo: 2 }, false, 'reparse_material', TOKEN, { code: 'not_ready', message: REPARSE_MATERIAL_ERRORS.notReady }],
+    ['reparse material refused after reopen upload before next inventory', { ...clean, lastReopenRevision: 6 }, false, 'reparse_material', TOKEN, { code: 'not_ready', message: REPARSE_MATERIAL_ERRORS.notReady }],
+    ['reparse material requires reopen once 整单明细确认 is confirmed', confirmed, false, 'reparse_material', TOKEN, { code: 'reparse_locked', message: REPARSE_MATERIAL_ERRORS.confirmed }],
+    ['reparse material refused stale while parsing', { ...run, parse: { waiting: 1, openPendingItems: 0, blockers: [] } }, false, 'reparse_material', TOKEN, 'stale'],
+    ['reparse material refused stale while ERP fill runs', { ...confirmed, erp: job('running') }, false, 'reparse_material', TOKEN, 'stale'],
+    ['reparse material refused erp_started once first ERP attempt started (aborted)', { ...submitted, erp: job('aborted') }, true, 'reparse_material', TOKEN, erpStarted],
+    ['reparse material refused erp_started once write result unknown', { ...confirmed, erp: job('unknown') }, true, 'reparse_material', TOKEN, erpStarted],
+    ['reparse material refused task_closed on voided task', { ...clean, lifecycle: 'voided' }, false, 'reparse_material', TOKEN, closed],
+    ['reparse material refused task_closed on handed-off task', { ...confirmed, lifecycle: 'handed_off', erp: job('unknown') }, true, 'reparse_material', TOKEN, closed],
+    ['reparse material refused task_closed on drafted task', { ...confirmed, erp: job('drafted') }, true, 'reparse_material', TOKEN, closed],
+    ['reparse material refused task_closed on saved task', { ...confirmed, erp: job('saved') }, true, 'reparse_material', TOKEN, closed],
+    ['stale reparse material token beats void', { ...clean, lifecycle: 'voided' }, false, 'reparse_material', 't.6', 'stale'],
     // stepToken
     ['the current token', {}, false, 'upload', TOKEN, 'ok'],
     ['an old token is stale', {}, false, 'upload', 't.6', 'stale'],

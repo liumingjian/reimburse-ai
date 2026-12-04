@@ -1,10 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, test, vi } from 'vitest';
 import { App } from '../App';
 import { BLOCKER_TABLE_COLUMNS } from '@baox/contract';
+import { AppProvider } from '../adapter/context';
+import { AppStore } from '../adapter/store';
 import { t1Snapshot } from '../mock/fixtures/tasks';
 import { createMockAdapter } from '../mock/mock-adapter';
 import type { Fault, MockOptions, SeedStage } from '../mock/options';
+import { InventoryPage } from './InventoryPage';
 
 function renderAt(hash: string, seed: SeedStage | null, fault: Fault | null = null, extra: Partial<MockOptions> = {}) {
   window.location.hash = hash;
@@ -255,5 +258,26 @@ describe('材料盘点', () => {
     // Pending items open once inventory is done.
     window.location.hash = '#/task/T1/pending';
     expect(await screen.findByRole('heading', { name: '待确认项' })).toBeTruthy();
+  });
+
+  test('盘点结果页按材料提供「用 AI 重新识别」：仅对允许重新识别的适用材料展示并调用 reparseMaterial', async () => {
+    const snapshot = t1Snapshot('inventory');
+    const adapter = createMockAdapter({ seed: 'inventory', fault: null });
+    const reparse = vi.spyOn(adapter, 'reparseMaterial');
+    const wrapper = (allowedActions: typeof snapshot.allowedActions) => (
+      <AppProvider store={new AppStore(adapter, { validate: true })}>
+        <InventoryPage snapshot={{ ...snapshot, allowedActions }} />
+      </AppProvider>
+    );
+    const rendered = render(wrapper(snapshot.allowedActions));
+
+    // Ungrouped unrecognised material shows 「用 AI 重新识别」.
+    const rest = screen.getByRole('region', { name: '未归入费用事件' });
+    fireEvent.click(within(rest).getByRole('button', { name: '用 AI 重新识别' }));
+    await waitFor(() => expect(reparse).toHaveBeenCalledWith('T1', 'm12', snapshot.step.stepToken));
+
+    // When reparse_material is not admitted, button disappears everywhere.
+    rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reparse_material')));
+    expect(screen.queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
   });
 });

@@ -632,6 +632,7 @@ export function createHttpAdapter(options: HttpAdapterOptions = {}): AppAdapter 
     submitProjectAssignment: (taskId, input, stepToken) => action(taskId, E.submitProjectAssignment, { ...input, stepToken }),
     restoreMaterial: (taskId, materialId, stepToken) => action(taskId, E.restoreMaterial, { materialId, stepToken }),
     excludeMaterial: (taskId, materialId, stepToken) => action(taskId, E.excludeMaterial, { materialId, stepToken }),
+    reparseMaterial: (taskId, materialId, stepToken) => action(taskId, E.reparseMaterial, { materialId, stepToken }),
     setTaskHomeCity: (taskId, homeCity, stepToken) => action(taskId, E.setTaskHomeCity, { homeCity, stepToken }),
     startErpWrite: (taskId, stepToken) => action(taskId, E.startErpWrite, { stepToken }),
     reconcile: (taskId, stepToken) => action(taskId, E.reconcile, { stepToken }),

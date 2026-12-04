@@ -152,6 +152,8 @@ export interface AppAdapter {
   // 材料包有缺项（step resolve_preparation）时排除相关材料；服务端随后重新准备材料包。
   restoreMaterial(taskId: string, materialId: string, stepToken: string): Promise<ActionOutcome>;
   excludeMaterial(taskId: string, materialId: string, stepToken: string): Promise<ActionOutcome>;
+  // Per-material 「用 AI 重新识别」 (ADR-0044 / #484): bypasses L2 cache for one material and refreshes the task snapshot.
+  reparseMaterial(taskId: string, materialId: string, stepToken: string): Promise<ActionOutcome>;
   // 修改当前任务的常驻城市：第一次写入报销系统之前可改；服务端重新推导费用类别，并记为这个账号的常驻城市。
   setTaskHomeCity(taskId: string, homeCity: string, stepToken: string): Promise<ActionOutcome>;
   startErpWrite(taskId: string, stepToken: string): Promise<ActionOutcome>;

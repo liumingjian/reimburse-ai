@@ -592,3 +592,28 @@ test('missing ride itinerary opens repeated actual trip fields and clears remove
   fireEvent.click(screen.getByRole('button', { name: '保存费用详情' }));
   await waitFor(() => expect(answer).toHaveBeenCalledWith('T1', item.itemId, { choice: 'confirm_none', tripCount: '1', 'segments[0].date': '2026-08-03', 'segments[0].city': '杭州', 'segments[0].origin': '机场', 'segments[0].destination': '酒店' }, snapshot.step.stepToken));
 });
+
+describe('单份材料「用 AI 重新识别」', () => {
+  test('允许重新识别时点击「用 AI 重新识别」调用 reparseMaterial，失败原因就地显示，不允许时隐藏按钮', async () => {
+    const snapshot = t1Snapshot('pending');
+    const adapter = createMockAdapter({ seed: 'pending', fault: null });
+    const reparse = vi.spyOn(adapter, 'reparseMaterial').mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'ai_reparse_failed', message: 'AI 重新识别暂时不可用，已保留原有识别结果；请稍后重试或对照原件手工补填。' },
+      snapshot: null,
+    });
+    const wrapper = (allowedActions: typeof snapshot.allowedActions) => (
+      <AppProvider store={new AppStore(adapter, { validate: true })}>
+        <PendingPage snapshot={{ ...snapshot, allowedActions }} />
+      </AppProvider>
+    );
+    const rendered = render(wrapper(snapshot.allowedActions));
+    const button = within(detail()).getByRole('button', { name: '用 AI 重新识别' });
+    fireEvent.click(button);
+    await waitFor(() => expect(reparse).toHaveBeenCalledWith('T1', 'm09', snapshot.step.stepToken));
+    expect(await within(detail()).findByText('AI 重新识别暂时不可用，已保留原有识别结果；请稍后重试或对照原件手工补填。')).toBeTruthy();
+
+    rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reparse_material')));
+    expect(within(detail()).queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
+  });
+});
