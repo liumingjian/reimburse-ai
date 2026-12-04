@@ -8,6 +8,7 @@ import { LAYOUTS } from '.';
 
 const BAIDU = 'baidu-itinerary-wrapped';
 const RUQI = 'ruqi-itinerary-wrapped';
+const EXACT_LAYOUTS = LAYOUTS.filter((layout) => (layout.band ?? 'exact') === 'exact');
 function recognised(doc: ParseDoc): Recognised {
   const outcome = dispatch(doc, LAYOUTS);
   if (outcome.outcome !== 'recognised') throw new Error(`expected recognised, got ${outcome.outcome}`);
@@ -19,9 +20,9 @@ describe.each([['baidu', BAIDU, 'p1.19'], ['ruqi', RUQI, 'p1.18']])('%s itinerar
   it('requires its own title and complete table header, and admits both PDF and image media', () => {
     const doc = caseDoc(base!);
     expect(recognised(doc)).toMatchObject({ layout: name, missing: [], findings: [] });
-    expect(dispatch(editedCase(base!, { 'p1.1': '行程单' }), LAYOUTS).outcome).toBe('unrecognised');
-    expect(dispatch(editedCase(base!, { [header!]: '费用' }), LAYOUTS).outcome).toBe('unrecognised');
-    expect(recognised({ ...doc, mediaType: 'image' })).toMatchObject({ layout: name, missing: [], findings: [] });
+    expect(dispatch(editedCase(base!, { 'p1.1': '行程单' }), EXACT_LAYOUTS).outcome).toBe('unrecognised');
+    expect(dispatch(editedCase(base!, { [header!]: '费用' }), EXACT_LAYOUTS).outcome).toBe('unrecognised');
+    expect(dispatch({ ...doc, mediaType: 'image' }, EXACT_LAYOUTS)).toMatchObject({ outcome: 'recognised', layout: name, missing: [], findings: [] });
   });
 });
 

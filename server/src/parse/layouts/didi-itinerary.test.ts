@@ -63,8 +63,9 @@ describe('ride_itinerary/didi', () => {
     expect(outcome.candidates.find((c) => c.key === 'segments[0].date')).toMatchObject({ evidence: 'derived' });
   });
 
-  it('leaves the synthetic 曹操 行程单 (m06, titled just 行程单) unrecognised, and the 高德 行程单 and a 曹操 invoice to their own layouts', () => {
-    expect(outcomeOf(caseDoc('fixture-m06-caocao-itinerary'))).toMatchObject(UNRECOGNISED);
+  it('leaves the synthetic 曹操 行程单 (m06, titled just 行程单) to the generic band, and the 高德 行程单 and a 曹操 invoice to their own layouts', () => {
+    expect(didiItinerary.recognise(caseDoc('fixture-m06-caocao-itinerary'))).toBe(false);
+    expect(outcomeOf(caseDoc('fixture-m06-caocao-itinerary'))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
     expect(outcomeOf(caseDoc('fixture-m04-amap-itinerary'))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'amap' });
     expect(outcomeOf(caseDoc('fixture-m05-caocao-invoice'))).toMatchObject({ outcome: 'recognised', kind: 'vat_invoice' });
   });
@@ -94,14 +95,17 @@ describe('ride_itinerary/didi', () => {
     });
   });
 
-  it('a third-party title without a carrier, or not ending in 行程单, is not taken', () => {
-    expect(outcomeOf(edited({ [TITLE]: '第三方网约车服务提供方—行程单' }))).toMatchObject(UNRECOGNISED);
+  it('a third-party title without a carrier, or not ending in 行程单, is not taken by the exact 滴滴 layout', () => {
+    expect(didiItinerary.recognise(edited({ [TITLE]: '第三方网约车服务提供方—行程单' }))).toBe(false);
     expect(outcomeOf(edited({ [TITLE]: '第三方网约车服务提供方曹操出行' }))).toMatchObject(UNRECOGNISED);
   });
 
   it('needs the title and the table header: either alone is not a 滴滴 行程单', () => {
-    expect(outcomeOf(edited({ [TITLE]: '行程单' }))).toMatchObject(UNRECOGNISED);
-    expect(outcomeOf(edited({ 终点: '目的地' }))).toMatchObject(UNRECOGNISED);
+    expect(didiItinerary.recognise(edited({ [TITLE]: '行程单' }))).toBe(false);
+    expect(didiItinerary.recognise(edited({ 终点: '目的地' }))).toBe(false);
+    // Stripped of Didi's exact title or exact 终点 header, the generic band picks up the standard itinerary table.
+    expect(outcomeOf(edited({ [TITLE]: '行程单' }))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
+    expect(outcomeOf(edited({ 终点: '目的地' }))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
   });
 
   it('a range crossing New Year gives each leg its own year', () => {

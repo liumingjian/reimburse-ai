@@ -1,0 +1,12 @@
+{
+  "about": "#479: generic 行程单 refuses the whole leg block when 序号 is non-contiguous (1, 3).",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/generic",
+  "facts": {
+    "segmentCount": "2",
+    "itineraryTotal": "75.50"
+  },
+  "findings": [
+    "segment_index_unexpected.2"
+  ]
+}

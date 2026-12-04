@@ -35,11 +35,11 @@ describe('ride_itinerary/amap', () => {
     expect(outcome.candidates.find((c) => c.key === 'segments[1].origin')?.refs).toEqual([{ page: 1, observationIds: [expect.stringMatching(/^p1\.\d+$/)], text: '漕河泾' }]);
   });
 
-  it('is the only layout that recognises m04; the 曹操 itinerary (m06) and invoices are not this layout', () => {
+  it('is the only exact layout that recognises m04; the 曹操 itinerary (m06) and invoices are not this layout', () => {
     const doc = caseDoc('fixture-m04-amap-itinerary');
-    expect(LAYOUTS.filter((layout) => layout.recognise(doc)).map((layout) => layout.name)).toEqual(['amap']);
+    expect(LAYOUTS.filter((layout) => (layout.band ?? 'exact') === 'exact' && layout.recognise(doc)).map((layout) => layout.name)).toEqual(['amap']);
     for (const name of ['fixture-m06-caocao-itinerary', 'fixture-m03-amap-invoice', 'fixture-m07-rail-0809']) expect(amapItinerary.recognise(caseDoc(name))).toBe(false);
-    expect(dispatch(caseDoc('fixture-m06-caocao-itinerary'), LAYOUTS)).toMatchObject({ outcome: 'unrecognised', reason: 'no_layout' });
+    expect(dispatch(caseDoc('fixture-m06-caocao-itinerary'), LAYOUTS)).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
   });
 
   it('reads the same observations from an image (the OCR adapter, #186, fills the same model)', () => {

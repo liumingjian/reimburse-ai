@@ -1,0 +1,20 @@
+{
+  "about": "#479: generic 行程单 without a city column derives city only when both endpoints share an explicit municipal prefix, leaving landmark-only legs without city.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/generic",
+  "facts": {
+    "segmentCount": "2",
+    "itineraryTotal": "62.00",
+    "segments[0].date": "2026-09-10",
+    "segments[0].time": "08:30",
+    "segments[0].city": "杭州市",
+    "segments[0].origin": "杭州市甲甲区甲甲路",
+    "segments[0].destination": "杭州市乙乙区乙乙路",
+    "segments[0].amount": "29.50",
+    "segments[1].date": "2026-09-11",
+    "segments[1].time": "18:15",
+    "segments[1].origin": "丙丙广场南门",
+    "segments[1].destination": "丁丁火车站",
+    "segments[1].amount": "32.50"
+  }
+}

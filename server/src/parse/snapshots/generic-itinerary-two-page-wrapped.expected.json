@@ -1,0 +1,31 @@
+{
+  "about": "#479: generic header-driven 行程单 over two pages with repeated headers, wrapped time and route cells, carrier column, and 实付金额 preferred over 订单金额.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/generic",
+  "facts": {
+    "applyDate": "2026-09-25",
+    "segmentCount": "3",
+    "itineraryTotal": "95.60",
+    "segments[0].date": "2026-09-21",
+    "segments[0].time": "08:10:00",
+    "segments[0].carrier": "T3出行",
+    "segments[0].city": "杭州市",
+    "segments[0].origin": "甲甲甲东广场网约车上客点",
+    "segments[0].destination": "乙乙文化广场南门入口",
+    "segments[0].amount": "28.10",
+    "segments[1].date": "2026-09-22",
+    "segments[1].time": "14:25:00",
+    "segments[1].carrier": "阳光出行",
+    "segments[1].city": "杭州市",
+    "segments[1].origin": "乙乙文化广场",
+    "segments[1].destination": "丙丙科技园区",
+    "segments[1].amount": "35.50",
+    "segments[2].date": "2026-09-23",
+    "segments[2].time": "19:40:00",
+    "segments[2].carrier": "T3出行",
+    "segments[2].city": "上海市",
+    "segments[2].origin": "丙丙科技园区",
+    "segments[2].destination": "丁丁国际机场T2航站楼出发层",
+    "segments[2].amount": "32.00"
+  }
+}
