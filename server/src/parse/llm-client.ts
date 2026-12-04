@@ -69,7 +69,7 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-export async function requestChatJson(config: LlmConfig, req: ChatJsonRequest): Promise<ChatJsonResult> {
+export async function requestChatJson(config: LlmConfig, req: ChatJsonRequest, signal?: AbortSignal): Promise<ChatJsonResult> {
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const userContent =
     req.images && req.images.length > 0
@@ -85,12 +85,15 @@ export async function requestChatJson(config: LlmConfig, req: ChatJsonRequest): 
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (config.apiKey) headers['authorization'] = `Bearer ${config.apiKey}`;
 
+  const timeoutSignal = AbortSignal.timeout(config.timeoutMs);
+  const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers,
-      signal: AbortSignal.timeout(config.timeoutMs),
+      signal: combinedSignal,
       body: JSON.stringify({
         model: req.model,
         temperature: 0,

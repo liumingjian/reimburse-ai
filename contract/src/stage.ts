@@ -129,6 +129,7 @@ export const TASK_ACTIONS = [
   'reopen_upload',
   'exclude_material',
   'restore_material',
+  'reparse_material',
   'answer_pending',
   'change_dining_evidence',
   'set_home_city',

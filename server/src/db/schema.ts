@@ -166,7 +166,8 @@ export interface UploadReopenTable {
   reopened_at: string;
 }
 
-// One parser outcome per material per inventory run (0003_183). `detail` is the JSON `ParseOutcome`.
+// Append-only parser outcomes per material per inventory run (0003_183; rebuilt in 0031 to allow manual re-parse rows
+// at higher revisions for the same `(run_id, material_id)`). `detail` is the JSON `ParseOutcome`.
 export interface ParseResultTable {
   result_id: string;
   task_id: string;
@@ -179,6 +180,17 @@ export interface ParseResultTable {
   parser_version: string | null;
   detail: string;
   revision: number;
+  created_at: string;
+}
+
+// Content-addressed L2 模型兜底 outcome cache (0031, ADR-0044). Keyed by `(blob_sha256, prompt_version, model_id)`.
+// Mutable via upsert so manual 「用 AI 重新识别」 refreshes the cached outcome for subsequent re-inventories.
+export interface LlmParseCacheTable {
+  blob_sha256: string;
+  prompt_version: string;
+  model_id: string;
+  modality: 'text' | 'vision';
+  outcome: string;
   created_at: string;
 }
 
@@ -472,6 +484,7 @@ export interface Schema {
   project_submission: ProjectSubmissionTable;
   erp_attempt: { attempt_id: string; job_id: string; task_id: string; action: 'import' | 'fill' | 'save'; preconditions: string; expected_postconditions: string; erp_build: string; form_id: string; erp_account: string; erp_tenant: string; erp_display_name: string; started_at: string };
   parse_result: ParseResultTable;
+  llm_parse_cache: LlmParseCacheTable;
   pending_answer: PendingAnswerTable;
   account: AccountTable;
   account_event: AccountEventTable;

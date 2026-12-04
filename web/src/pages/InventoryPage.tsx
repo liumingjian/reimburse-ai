@@ -112,10 +112,37 @@ function groupParts(group: Group) {
 // When the evidence conclusion already contains a material's check text verbatim (for example the reference's
 // "26.69 + 20.85 + 21.65 = 69.19，按分守恒"), the cell points to the conclusion instead of repeating it.
 // This only compares two server strings; it rewrites and judges nothing.
+function canReparseMaterial(material: Material): boolean {
+  if (material.status === 'excluded' || material.status === 'uploaded') return false;
+  if (material.kind === 'rail_ticket') return false;
+  if (material.kind === 'vat_invoice' && material.mediaType === 'pdf' && material.fields.length > 0 && material.fields.every((field) => field.editClass === 'fact_locked')) {
+    return false;
+  }
+  return true;
+}
+
 function RestoreMaterial({ material, snapshot }: { material: Material; snapshot: TaskSnapshot }) {
   const { busy, error, run } = useAction(snapshot.task.taskId);
   if (material.status !== 'excluded' || !snapshot.allowedActions.includes('restore_material')) return null;
   return <><Button kind="ghost" size="sm" disabled={busy} onClick={() => void run(adapter => adapter.restoreMaterial(snapshot.task.taskId, material.materialId, snapshot.step.stepToken))}>恢复材料</Button><ActionError message={error} /></>;
+}
+
+function ReparseMaterial({ material, snapshot }: { material: Material; snapshot: TaskSnapshot }) {
+  const { busy, error, run } = useAction(snapshot.task.taskId);
+  if (!snapshot.allowedActions.includes('reparse_material') || !canReparseMaterial(material)) return null;
+  return (
+    <div>
+      <Button
+        kind="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => void run((adapter) => adapter.reparseMaterial(snapshot.task.taskId, material.materialId, snapshot.step.stepToken))}
+      >
+        用 AI 重新识别
+      </Button>
+      <ActionError message={error} />
+    </div>
+  );
 }
 
 function MaterialTable({ label, materials, note, snapshot }: { label: string; materials: readonly Material[]; note: string | null; snapshot: TaskSnapshot }) {
@@ -173,6 +200,7 @@ function MaterialTable({ label, materials, note, snapshot }: { label: string; ma
                 material.checkText
               )}
               <PaymentStay material={material} snapshot={snapshot} />
+              <ReparseMaterial material={material} snapshot={snapshot} />
             </TableCell>
             <TableCell>
               <StatusMark status={material.status} />

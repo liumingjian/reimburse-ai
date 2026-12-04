@@ -18,6 +18,7 @@ import {
   ABANDON_TASK_COPY,
   CREATE_TASK_ERRORS,
   EXCLUDE_MATERIAL_ERRORS,
+  REPARSE_MATERIAL_ERRORS,
   CreateTaskInputSchema,
   HOME_CITY_ERRORS,
   type ActionError,
@@ -251,6 +252,24 @@ export function createMockAdapter(options: MockOptions): MockAdapter {
         return pending.excludeGivenUp(taskId, materialId, stepToken);
       }
       return bus.withStep(taskId, stepToken, () => ({ error: { code: 'not_ready', message: EXCLUDE_MATERIAL_ERRORS.notReady } }));
+    },
+    async reparseMaterial(taskId, materialId, stepToken) {
+      return bus.withStep(taskId, stepToken, (snapshot) => {
+        if (!snapshot.allowedActions.includes('reparse_material')) {
+          return {
+            error: {
+              code: snapshot.confirmation.status === 'confirmed' ? 'reparse_locked' : 'not_ready',
+              message: snapshot.confirmation.status === 'confirmed' ? REPARSE_MATERIAL_ERRORS.confirmed : REPARSE_MATERIAL_ERRORS.notReady,
+            },
+          };
+        }
+        const target = snapshot.materials.find((material) => material.materialId === materialId);
+        if (!target) return { error: { code: 'material_not_found', message: '这个任务里没有这份材料。' } };
+        if (target.status === 'excluded') return { error: { code: 'material_excluded', message: REPARSE_MATERIAL_ERRORS.excluded } };
+        snapshot.task.updatedAt = bus.now();
+        snapshot.step = { ...snapshot.step, stepToken: bus.rotateToken(snapshot.step.stepToken) };
+        return snapshot;
+      });
     },
     // 修改当前任务的常驻城市：ERP 写入开始前可改，并记为这个账号的常驻城市（mock 不重新推导类别）。
     async setTaskHomeCity(taskId, homeCity, stepToken) {

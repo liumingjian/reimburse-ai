@@ -5,7 +5,7 @@ import type { Layout } from './layout';
 import { LAYOUTS } from './layouts';
 import { serializeDocText, type VisionImage } from './llm-client';
 import type { LlmConfig } from './llm-config';
-import { canAttemptL2, runL2Fallback, type EscalationPayload } from './llm-fallback';
+import { canAttemptL2, executeL2Fallback, runL2Fallback, type EscalationPayload, type L2ExecutionOptions, type L2ExecutionResult } from './llm-fallback';
 import { mediumOf, readDoc } from './media';
 import { OcrFailedError, reasonOf, UnreadableDocumentError, type DocReaders } from './readers';
 
@@ -129,8 +129,16 @@ export async function runL1(
   };
 }
 
-export async function runL2(escalation: EscalationPayload, llmConfig: LlmConfig): Promise<ParseOutcome> {
-  return runL2Fallback(escalation, llmConfig);
+export async function runL2(escalation: EscalationPayload, llmConfig: LlmConfig, options: L2ExecutionOptions = {}): Promise<ParseOutcome> {
+  return runL2Fallback(escalation, llmConfig, options);
+}
+
+export async function runL2Detailed(
+  escalation: EscalationPayload,
+  llmConfig: LlmConfig,
+  options: L2ExecutionOptions = {},
+): Promise<L2ExecutionResult> {
+  return executeL2Fallback(escalation, llmConfig, options);
 }
 
 export async function parseMaterial(
@@ -149,4 +157,4 @@ export async function parseMaterial(
   return runL2(escalation, llm);
 }
 
-export type { EscalationPayload } from './llm-fallback';
+export type { EscalationPayload, L2ExecutionOptions, L2ExecutionResult } from './llm-fallback';

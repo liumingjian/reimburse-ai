@@ -13,6 +13,8 @@ export type LlmConfig = {
   timeoutMs: number;
   // Bounded outbound L2 concurrency (1..4); consumed by #484 concurrent L2 coordinator.
   concurrency: number;
+  // Optional prompt/parser cache version override (defaults to `LLM_PROMPT_VERSION`).
+  promptVersion?: string;
 };
 
 export const LLM_PROMPT_VERSION = '1';

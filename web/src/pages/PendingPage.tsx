@@ -58,6 +58,19 @@ const EVIDENCE_LABELS: Readonly<Record<Material['fields'][number]['evidence'], s
   missing: '缺失',
 };
 
+function canReparseMaterial(material: Material | undefined): boolean {
+  if (!material || material.status === 'excluded' || material.status === 'uploaded') return false;
+  if (material.kind === 'rail_ticket') return false;
+  if (material.kind === 'vat_invoice' && material.mediaType === 'pdf' && material.fields.length > 0 && material.fields.every((field) => field.editClass === 'fact_locked')) {
+    return false;
+  }
+  return true;
+}
+
+function isExcludeOnlyItem(item: PendingItem): boolean {
+  return item.kind === 'choice' && item.choices.length === 1 && item.choices[0]?.key === 'exclude';
+}
+
 function Resolved() {
   return <StatusTag tone="success">已处理</StatusTag>;
 }
@@ -430,7 +443,7 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   // 还剩几个由服务端给出（inventory.summary），页面不自己数。
   const remaining = snapshot.inventory.summary?.openPendingItemCount ?? 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { busy, error, run } = useAction(taskId);
+  const { busy, error, errorAt, run } = useAction(taskId);
   const state: SubmitState = { busy, error };
 
   // 默认选中第一个未处理项；答复被采用后跳到下一个未处理项（见 settle）。
@@ -449,6 +462,9 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   };
   const exclude = async (item: PendingItem) => {
     settle(await run((adapter) => adapter.excludeMaterial(taskId, item.materialId, snapshot.step.stepToken)));
+  };
+  const reparse = async (item: PendingItem) => {
+    settle(await run((adapter) => adapter.reparseMaterial(taskId, item.materialId, snapshot.step.stepToken), `reparse-${item.materialId}`));
   };
   // The files go up together and the server inventories again: the page follows it to 材料盘点.
   const attachScreenshots = async (item: PendingItem, files: readonly File[]) => {
@@ -476,11 +492,13 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   };
   // A resolved screenshot item the filer can still change (#332): reachable from the all-done view too.
   const diningAllowed = snapshot.allowedActions.includes('change_dining_evidence');
+  const reparseAllowed = snapshot.allowedActions.includes('reparse_material');
   const reopenable = (item: PendingItem) => (diningAllowed && (item.dining?.kind === 'receipt' || !!item.expenseDetails)) || item.screenshotGroup !== null && !item.screenshotGroup.locked && fieldAnswer(item.answer)[PENDING_CHOICE_KEY] !== 'exclude';
 
   // 选中项的详情：左边原件，右边标题、原因与表单，再往下是读出的字段。
   const detailOf = (item: PendingItem) => {
     const material = materialOf(item);
+    const showReparse = reparseAllowed && !isExcludeOnlyItem(item) && canReparseMaterial(material);
     return (
       <section className="app-pending-detail" aria-label="待确认项详情">
         <div className="app-review-split">
@@ -506,6 +524,13 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
                 const outcome = await run((adapter) => adapter.supplementDiningEvidence(taskId, { pendingItemId: item.itemId, files }, snapshot.step.stepToken));
                 if (outcome.ok && outcome.snapshot.batches.at(-1)?.files.some((file) => file.status === 'accepted')) navigate(taskHash(taskId, 'inventory'));
               }} />
+            {showReparse ? (
+              <ActionGroup error={errorAt(`reparse-${item.materialId}`)}>
+                <Button kind="ghost" size="sm" disabled={busy} onClick={() => void reparse(item)}>
+                  用 AI 重新识别
+                </Button>
+              </ActionGroup>
+            ) : null}
             <MaterialFields material={material} />
           </div>
         </div>

@@ -6,6 +6,7 @@ import {
   HOME_CITY_ERRORS,
   PROJECT_ASSIGNMENT_ERRORS,
   REOPEN_UPLOAD_ERRORS,
+  REPARSE_MATERIAL_ERRORS,
   TASK_ACTIONS,
   type ActionLink,
   type Blocker,
@@ -198,6 +199,14 @@ const ACTIONS: Record<ActionName, Traits> = {
   confirm_review: { ready: atStep(['confirm_review'], { code: 'not_ready', message: CONFIRM_REVIEW_ERRORS.notReady }) },
   exclude_material: { ready: facts => facts.confirmation === 'confirmed' ? { code: 'inclusion_locked', message: '请先重新打开上传再修改材料。' } : null },
   restore_material: { ready: facts => facts.confirmation === 'confirmed' ? { code: 'inclusion_locked', message: '请先重新打开上传再修改材料。' } : null },
+  reparse_material: {
+    ready: (facts) => {
+      if (facts.confirmation === 'confirmed') return { code: 'reparse_locked', message: REPARSE_MATERIAL_ERRORS.confirmed };
+      return inventoried(facts) && facts.parse?.waiting === 0
+        ? null
+        : { code: 'not_ready', message: REPARSE_MATERIAL_ERRORS.notReady };
+    },
+  },
   // A batch stopped by 发票占用 has no pending items to answer; excluding the held material is the way out.
   answer_pending: { ready: (facts) => (facts.parse && facts.parse.blockers.length === 0 ? null : { code: 'not_ready', message: ACTION_COPY.notAnswering }) },
   change_dining_evidence: {
