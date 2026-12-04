@@ -1,0 +1,18 @@
+{
+  "about": "#480: cross-brand photographed hotel folio with 结账单 title, 进店时间/退房时间 timestamps, 账单合计/实付合计, mild vertical tilt (0.6*H) on 账单合计 value, and strict non-overlap with dining_receipt/labelled.",
+  "outcome": "recognised",
+  "layout": "hotel_folio/labelled",
+  "missing": [],
+  "findings": [],
+  "facts": {
+    "hotelName": "亚朵酒店（杭州西湖店）",
+    "guestName": "赵敏",
+    "roomNumber": "1508",
+    "checkIn": "2026-09-10",
+    "checkOut": "2026-09-12",
+    "nights": "2",
+    "roomRate": "390.00",
+    "folioTotal": "780.00",
+    "paidAmount": "780.00"
+  }
+}

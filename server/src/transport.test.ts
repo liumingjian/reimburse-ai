@@ -419,6 +419,48 @@ it('late itineraries require an explicit decision before replacing manual trips'
   expect(adopted.lines[0]!.date).toBe('2026-08-10');
 });
 
+describe('ride-hailing invoice + image 行程单 (#480)', () => {
+  async function bootImageItinerary(caseName: string, fileName: string, amounts: { netAmount: string; taxAmount: string; totalAmount: string }) {
+    const invoice: Upload = { ...sample('m03'), name: `${caseName}-发票.pdf`, bytes: Buffer.concat([sample('m03').bytes, Buffer.from(`\n% ${caseName}-invoice`)]) };
+    const itinerary: Upload = { name: fileName, bytes: Buffer.concat([sample('r210').bytes, Buffer.from(`\n% ${caseName}-image`)]), type: 'image/jpeg' };
+    const m03 = Object.entries(loadParsePresets()).find(([name]) => name.startsWith('m03'))?.[1].outcome;
+    if (m03?.outcome !== 'recognised') throw new Error('missing recognised preset for m03');
+    const set: Readonly<Record<string, string>> = amounts;
+    const invoiceOutcome: ParseOutcome = { ...m03, candidates: m03.candidates.map((c) => (set[c.key] ? { ...c, value: set[c.key] ?? c.value } : c)) };
+    const itineraryOutcome = await parseMaterial(
+      { materialId: caseName, fileName, mime: 'image/jpeg', bytes: new Uint8Array() },
+      snapshotReaders(caseDoc(caseName)),
+    );
+    await rebooted({ parser: presetParser({ [sha256(invoice.bytes)]: invoiceOutcome, [sha256(itinerary.bytes)]: itineraryOutcome }) });
+    return { invoice, itinerary };
+  }
+
+  it('pairs a Baidu itinerary screenshot with its ride invoice into a conserved expense line', async () => {
+    const { invoice, itinerary } = await bootImageItinerary('baidu-itinerary-image', '百度行程单截图.jpg', { netAmount: '36.19', taxAmount: '1.09', totalAmount: '37.28' });
+    const { reached: snapshot } = await scenario(server, signedIn).at('project', { materials: [invoice, itinerary] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const ref = byFileName(snapshot, itinerary.name);
+    expect(ref).toMatchObject({ kind: 'ride_itinerary', layout: 'baidu', kindLabel: '百度地图行程单', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.pendingItems).toEqual([]);
+    expect(snapshot.lines.map((l) => [l.date, l.city, l.grossAmount, l.category.code])).toEqual([
+      ['2026-06-18', '广州', '37.28', 'remote_city_transport'],
+    ]);
+  });
+
+  it('pairs a Ruqi itinerary screenshot with its ride invoice and allocates legs to the cent', async () => {
+    const { invoice, itinerary } = await bootImageItinerary('ruqi-itinerary-image', '如祺行程单截图.jpg', { netAmount: '56.70', taxAmount: '1.70', totalAmount: '58.40' });
+    const { reached: snapshot } = await scenario(server, signedIn).at('project', { materials: [invoice, itinerary] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const ref = byFileName(snapshot, itinerary.name);
+    expect(ref).toMatchObject({ kind: 'ride_itinerary', layout: 'ruqi', kindLabel: '如祺出行行程单', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.pendingItems).toEqual([]);
+    expect(snapshot.lines.map((l) => [l.date, l.city, l.grossAmount, l.category.code])).toEqual([
+      ['2026-06-04', '广州市', '35.12', 'remote_city_transport'],
+      ['2026-06-18', '佛山市', '23.28', 'remote_city_transport'],
+    ]);
+  });
+});
+
 describe('ride-hailing invoice + generic 行程单 (#479)', () => {
   async function bootGeneric(caseName: string, amounts: { netAmount: string; taxAmount: string; totalAmount: string }): Promise<{ invoice: Upload; itinerary: Upload }> {
     const invoice: Upload = { ...sample('m05'), name: '网约车_发票.pdf', bytes: Buffer.concat([sample('m05').bytes, Buffer.from(`\n% generic-invoice ${caseName} ${amounts.totalAmount}`)]) };

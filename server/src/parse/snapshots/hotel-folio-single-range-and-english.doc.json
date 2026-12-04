@@ -1,0 +1,15 @@
+{
+  "mediaType": "pdf",
+  "pageCount": 1,
+  "codes": [],
+  "observations": [
+    {"id":"p1.1","page":1,"x":240,"y":780,"width":60,"height":16,"text":"结账单","raw":"结账单"},
+    {"id":"p1.2","page":1,"x":180,"y":756,"width":180,"height":12,"text":"维也纳酒店(深圳南山店)","raw":"维也纳酒店（深圳南山店）"},
+    {"id":"p1.3","page":1,"x":40,"y":720,"width":140,"height":11,"text":"Guest Name:林青","raw":"Guest Name：林青"},
+    {"id":"p1.4","page":1,"x":300,"y":720,"width":120,"height":11,"text":"Room No.:0912","raw":"Room No.：0912"},
+    {"id":"p1.5","page":1,"x":40,"y":694,"width":310,"height":11,"text":"入离日期:2026-10-01 14:00 至 2026-10-04 12:00","raw":"入离日期：2026-10-01 14:00 至 2026-10-04 12:00"},
+    {"id":"p1.6","page":1,"x":40,"y":668,"width":90,"height":11,"text":"Nights:3","raw":"Nights：3"},
+    {"id":"p1.7","page":1,"x":40,"y":630,"width":160,"height":12,"text":"消费总额:1,560.00","raw":"消费总额：1,560.00"},
+    {"id":"p1.8","page":1,"x":40,"y":604,"width":160,"height":12,"text":"Paid Amount:1,560.00","raw":"Paid Amount：1,560.00"}
+  ]
+}

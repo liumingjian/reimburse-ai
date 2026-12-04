@@ -1,0 +1,17 @@
+{
+  "about": "#480: English Check-in/Check-out/Total hotel folio that also carries 结账单 title and 实付 amount label, verifying dining_receipt/labelled excludes English hotel anchors and never hijacks or collides.",
+  "outcome": "recognised",
+  "layout": "hotel_folio/labelled",
+  "missing": [],
+  "findings": [],
+  "facts": {
+    "hotelName": "希尔顿欢朋酒店（广州天河店）",
+    "guestName": "ChenLin",
+    "roomNumber": "1908",
+    "checkIn": "2026-11-02",
+    "checkOut": "2026-11-05",
+    "nights": "3",
+    "roomRate": "620.00",
+    "folioTotal": "1860.00"
+  }
+}
