@@ -1,4 +1,4 @@
-import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, fieldAnswer, isAllocationAnswer, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind } from '@baox/contract';
+import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, fieldAnswer, isAllocationAnswer, isModelSource, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind } from '@baox/contract';
 import { erpInvoiceTypeOf, ERP_INVOICE_TYPES, type ResolvedErpInvoiceType } from '@baox/erp-executor/invoice-type';
 import type { ParseOutcome, Recognised } from './parse/dispatch';
 import { planTransport, type PlannedLine } from './allocation';
@@ -6,7 +6,8 @@ import { factsOf, isDerivedSource } from './parse/facts';
 import { pairHotelStays } from './hotel-stay';
 import { deriveDiningEvidence, diningProblem } from './dining-evidence';
 import { KINDS, type EventDraft } from './kind-policy';
-import { CATEGORIES, fieldLabel, slotOf, type Slot } from './parse/slots';
+import { daysBetween } from './money-date';
+import { CATEGORIES, fieldLabel, slotOf, type Slot, type SlotFormat } from './parse/slots';
 import { chosen, EXCLUDE, givenUpOf, settle, type AnswerCheck, type Answerable, type StoredAnswers } from './pending/answers';
 import { missingReference } from './pending/missing-reference';
 import { editAddress, editedValue, type Editable } from './pending/edits';
@@ -387,6 +388,16 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   return w;
 }
 
+const SEGMENT_EDIT_FIELDS: readonly { field: string; format: SlotFormat }[] = [
+  { field: 'date', format: 'date' },
+  { field: 'city', format: 'text' },
+  { field: 'origin', format: 'text' },
+  { field: 'destination', format: 'text' },
+  { field: 'amount', format: 'money' },
+  { field: 'carrier', format: 'text' },
+  { field: 'carType', format: 'text' },
+];
+
 function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, add: (item: PendingItem, check?: AnswerCheck) => PendingItem, editables: Map<string, Editable>) {
   const { m } = w;
   const id = m.materialId;
@@ -396,9 +407,18 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
   const facts = factsOf(resolved);
   const values: Values = facts.values;
   const sourceOf = new Map(Object.entries(facts.sources));
-  // A face fact from a PDF text layer or QR is locked; OCR (photos and scanned PDFs), manual values and gaps are
-  // correctable. A value a layout derives from other face facts (e.g. 离店日期 from 入住日期 + 天数) is a reading, not printed: correctable.
-  const classOf = (key: string) => (values[key] === undefined || sourceOf.get(key) === 'user' || m.mediaType === 'image' || resolved.ocrBacked === true || isDerivedSource(sourceOf.get(key) ?? '') ? 'fact_correctable' : 'fact_locked');
+  // A face fact from a PDF text layer or QR is locked; OCR (photos and scanned PDFs), L2 model fallback (`model:*`,
+  // even on a PDF text layer, ADR-0044), manual values and gaps are correctable. A value a layout derives from other
+  // face facts is a reading, not printed: correctable.
+  const classOf = (key: string) =>
+    values[key] === undefined ||
+    sourceOf.get(key) === 'user' ||
+    m.mediaType === 'image' ||
+    resolved.ocrBacked === true ||
+    isModelSource(sourceOf.get(key) ?? '') ||
+    isDerivedSource(sourceOf.get(key) ?? '')
+      ? 'fact_correctable'
+      : 'fact_locked';
   const withValue = (key: string, value: string) => spec.check?.({ ...values, [key]: value }) ?? null;
 
   // Slot edits: corrections of correctable facts become `user` values before anything is checked or derived.
@@ -412,19 +432,66 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
     }
   }
 
+  // Ride itinerary per-leg edits (`segments[i].{date,city,origin,destination,amount,carrier,carType}`).
+  if (resolved.kind === 'ride_itinerary') {
+    for (let i = 0; Object.keys(values).some((k) => k.startsWith(`segments[${i}].`)); i += 1) {
+      for (const { field, format } of SEGMENT_EDIT_FIELDS) {
+        const key = `segments[${i}].${field}`;
+        const editable: Editable = {
+          address: editAddress(id, key),
+          materialId: id,
+          field: key,
+          label: fieldLabel(resolved.kind, key),
+          editClass: classOf(key),
+          format,
+          allowed: null,
+          check: (value) => withValue(key, value),
+        };
+        editables.set(editable.address, editable);
+        const edited = editedValue(editable, answers.get(editable.address));
+        if (edited !== null) {
+          values[key] = edited;
+          sourceOf.set(key, 'user');
+        }
+      }
+    }
+  }
+
   // One blocker per material and cause. A per-leg refusal reports itself in its own message — an itinerary with a gap
   // in the middle refuses every leg after it — but each of those messages would otherwise become its own 待确认项 with
   // the same title and the same single action (排除), and 待确认项 is what the user is asked to work through. Every
   // message is still kept as a note.
+  const correctableSource =
+    resolved.tier === 'l2' ||
+    resolved.ocrBacked === true ||
+    m.mediaType === 'image' ||
+    resolved.candidates.some((c) => isModelSource(c.source));
+  const findingResolvedByEdit = (code: string): boolean => {
+    const checkIn = values['checkIn'];
+    const checkOut = values['checkOut'];
+    if (code === 'dates_reversed') {
+      return (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user') && Boolean(checkIn && checkOut && checkOut >= checkIn);
+    }
+    if (code === 'nights_mismatch') {
+      const nights = values['nights'];
+      return (
+        (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user' || sourceOf.get('nights') === 'user') &&
+        Boolean(checkIn && checkOut && nights !== undefined && /^\d+$/.test(nights) && daysBetween(checkIn, checkOut) === Number(nights))
+      );
+    }
+    return false;
+  };
   const raised = new Set<string>();
   for (const finding of resolved.findings) {
     if (finding.kind === 'advisory') w.notes.push(finding.message);
     if (finding.kind === 'validation') {
+      if (findingResolvedByEdit(finding.code)) continue;
       w.notes.push(finding.message);
       const cause = finding.code.split('.')[0] ?? finding.code;
       if (!raised.has(cause)) {
         raised.add(cause);
-        add(choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}票面事实不能修改。${REPLACE_HINT}`, [EXCLUDE]));
+        const guidance = correctableSource ? '请对照原件纠正或排除这份材料。' : '票面事实不能修改。';
+        add(choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}${guidance}${REPLACE_HINT}`, [EXCLUDE]));
       }
     }
   }

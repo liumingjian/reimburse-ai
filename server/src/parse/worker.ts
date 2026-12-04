@@ -11,7 +11,7 @@ if (!port) throw new Error('parse worker must run in a worker_thread');
 let queue: Promise<void> = Promise.resolve();
 port.on('message', (request: WorkerRequest) => {
   queue = queue.then(async () => {
-    const outcome = await parseMaterial(request.input, productionReaders);
+    const outcome = await parseMaterial(request.input, productionReaders, undefined, { llm: request.llmConfig ?? null });
     port.postMessage({ id: request.id, outcome, ocrLoaded: ocrLoaded() } satisfies WorkerReply);
   });
 });

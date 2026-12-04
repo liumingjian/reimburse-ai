@@ -4,7 +4,8 @@ import { Worker } from 'node:worker_threads';
 import type { ParseOutcome } from './dispatch';
 import type { Layout } from './layout';
 import { LAYOUTS } from './layouts';
-import { parseMaterial, type ParseInput } from './material';
+import type { LlmConfig } from './llm-config';
+import { parseMaterial, type ParseInput, type ParseMaterialOptions } from './material';
 import type { DocReaders } from './readers';
 import { productionReaders } from './readers-production';
 
@@ -18,8 +19,12 @@ export interface ParseExecutor {
   close(): Promise<void>;
 }
 
-export function inlineExecutor(layouts: readonly Layout[] = LAYOUTS, readers: DocReaders = productionReaders): ParseExecutor {
-  return { parse: (input) => parseMaterial(input, readers, layouts), close: async () => {} };
+export function inlineExecutor(
+  layouts: readonly Layout[] = LAYOUTS,
+  readers: DocReaders = productionReaders,
+  options?: ParseMaterialOptions,
+): ParseExecutor {
+  return { parse: (input) => parseMaterial(input, readers, layouts, options), close: async () => {} };
 }
 
 // The built server ships `dist/parse-worker.mjs` next to `dist/main.mjs`. From source (tests, `pnpm dev`) the TS entry
@@ -30,14 +35,14 @@ function workerEntry(): { url: URL; execArgv: string[] } {
   return { url: new URL('./worker.ts', import.meta.url), execArgv: ['--import', 'tsx'] };
 }
 
-export type WorkerRequest = { id: number; input: ParseInput };
+export type WorkerRequest = { id: number; input: ParseInput; llmConfig?: LlmConfig | null };
 // `ocrLoaded`: whether the worker has loaded the OCR models by the time it replies.
 export type WorkerReply = { id: number; outcome: ParseOutcome; ocrLoaded: boolean };
 
 // What the parse worker holds right now: whether it runs, and whether OCR is loaded in it.
 export type WorkerState = { running: boolean; ocrLoaded: boolean };
 
-export function workerExecutor({ idleMs = 2000 }: { idleMs?: number } = {}): ParseExecutor & { state(): WorkerState } {
+export function workerExecutor({ idleMs = 2000, llmConfig = null }: { idleMs?: number; llmConfig?: LlmConfig | null } = {}): ParseExecutor & { state(): WorkerState } {
   let worker: Worker | null = null;
   let idle: NodeJS.Timeout | null = null;
   let nextId = 0;
@@ -96,7 +101,7 @@ export function workerExecutor({ idleMs = 2000 }: { idleMs?: number } = {}): Par
       const target = worker;
       return new Promise<ParseOutcome>((resolve) => {
         waiting.set(id, { resolve, target });
-        target.postMessage({ id, input } satisfies WorkerRequest);
+        target.postMessage({ id, input, ...(llmConfig ? { llmConfig } : {}) } satisfies WorkerRequest);
       });
     },
     async close() {

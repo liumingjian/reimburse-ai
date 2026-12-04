@@ -23,6 +23,8 @@ export type Recognised = {
   missing: string[];
   // True when parsed from OCR observations (photo or scanned image-only PDF); face facts stay `fact_correctable`.
   ocrBacked?: boolean;
+  // Recognition tier that produced this outcome (ADR-0044); absent means deterministic L1.
+  tier?: 'l1' | 'l2';
 };
 // `clues`: the amounts and dates of a document no layout claims (`clues.ts`); outcomes stored before #341 lack them.
 export type Unrecognised = { outcome: 'unrecognised'; reason: 'no_layout' | 'unreadable_document'; clues?: Clues };
