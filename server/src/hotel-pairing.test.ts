@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ParseOutcome } from './parse/dispatch';
 import { parseMaterial } from './parse/material';
 import { snapshotReaders } from './parse/snapshot';
-import { huazhuStay } from './parse/testing/snapshot-cases';
+import { caseDoc, huazhuStay } from './parse/testing/snapshot-cases';
 import { byFileName, fieldValues, sample, type Upload } from './test/api';
 import { loadParsePresets, presetParser, sha256 } from './test/parse-presets';
 import { scenario, scenarioServer, type ScenarioServer } from './test/scenario';
@@ -79,5 +79,76 @@ describe('结账单 date order in the inventory (#448)', () => {
     ]);
     expect(noted.checkText).toContain('入住与离店同日（2026-07-03），可能为凌晨入住，请核对原件。');
     expect(fieldValues(noted, 'rule:hotel_folio/labelled')).toMatchObject({ checkIn: '2026-07-03', checkOut: '2026-07-03' });
+  });
+});
+
+describe('cross-brand 结账单 with timestamps and single-field date range (#480)', () => {
+  async function hotelInvoice(tag: string, amounts: { netAmount: string; taxAmount: string; totalAmount: string }): Promise<[Upload, ParseOutcome]> {
+    const base = sample('m01');
+    const bytes = Buffer.concat([base.bytes, Buffer.from(`\n% ${tag}`)]);
+    const m01 = Object.entries(loadParsePresets()).find(([name]) => name.startsWith('m01'))?.[1].outcome;
+    if (m01?.outcome !== 'recognised') throw new Error('missing recognised preset for m01');
+    const set: Readonly<Record<string, string>> = amounts;
+    const outcome: ParseOutcome = {
+      ...m01,
+      candidates: m01.candidates.map((c) => (set[c.key] ? { ...c, value: set[c.key] ?? c.value } : c)),
+    };
+    return [{ ...base, name: `${tag}-发票.pdf`, bytes }, outcome];
+  }
+
+  it('pairs a photographed cross-brand timestamped folio with its hotel invoice into one stay line', async () => {
+    const [invoice, invoiceOutcome] = await hotelInvoice('yaduo-780', { netAmount: '735.85', taxAmount: '44.15', totalAmount: '780.00' });
+    const folioBytes = Buffer.concat([sample('r210').bytes, Buffer.from('\n% yaduo-folio')]);
+    const folioUpload: Upload = { name: '亚朵酒店_结账单.jpg', bytes: folioBytes, type: 'image/jpeg' };
+    const folioOutcome = await parseMaterial(
+      { materialId: 'yaduo', fileName: folioUpload.name, mime: 'image/jpeg', bytes: new Uint8Array() },
+      snapshotReaders(caseDoc('hotel-folio-cross-brand-timestamps')),
+    );
+    server = await scenarioServer({
+      parser: presetParser({ [sha256(invoice.bytes)]: invoiceOutcome, [sha256(folioUpload.bytes)]: folioOutcome }),
+    });
+
+    const { reached: snapshot } = await scenario(server).at('project', { materials: [invoice, folioUpload] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const folio = byFileName(snapshot, folioUpload.name);
+    expect(folio).toMatchObject({ kind: 'hotel_folio', layout: 'labelled', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.lines).toEqual([
+      expect.objectContaining({
+        voucherMaterialId: voucher.materialId,
+        referenceMaterialIds: [folio.materialId],
+        date: '2026-09-10',
+        endDate: '2026-09-12',
+        grossAmount: '780.00',
+        category: { code: 'accommodation', label: '住宿' },
+      }),
+    ]);
+  });
+
+  it('pairs a single-field stay-range folio with its hotel invoice into one stay line', async () => {
+    const [invoice, invoiceOutcome] = await hotelInvoice('vienna-1560', { netAmount: '1471.70', taxAmount: '88.30', totalAmount: '1560.00' });
+    const folioBytes = Buffer.concat([sample('m02').bytes, Buffer.from('\n% vienna-folio')]);
+    const folioUpload: Upload = { name: '维也纳酒店_结账单.pdf', bytes: folioBytes, type: 'application/pdf' };
+    const folioOutcome = await parseMaterial(
+      { materialId: 'vienna', fileName: folioUpload.name, mime: 'application/pdf', bytes: new Uint8Array() },
+      snapshotReaders(caseDoc('hotel-folio-single-range-and-english')),
+    );
+    server = await scenarioServer({
+      parser: presetParser({ [sha256(invoice.bytes)]: invoiceOutcome, [sha256(folioUpload.bytes)]: folioOutcome }),
+    });
+
+    const { reached: snapshot } = await scenario(server).at('project', { materials: [invoice, folioUpload] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const folio = byFileName(snapshot, folioUpload.name);
+    expect(folio).toMatchObject({ kind: 'hotel_folio', layout: 'labelled', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.lines).toEqual([
+      expect.objectContaining({
+        voucherMaterialId: voucher.materialId,
+        referenceMaterialIds: [folio.materialId],
+        date: '2026-10-01',
+        endDate: '2026-10-04',
+        grossAmount: '1560.00',
+        category: { code: 'accommodation', label: '住宿' },
+      }),
+    ]);
   });
 });

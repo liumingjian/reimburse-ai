@@ -1,0 +1,25 @@
+{
+  "mediaType": "image",
+  "pageCount": 1,
+  "codes": [],
+  "observations": [
+    {"id":"p1.0","page":1,"x":240,"y":960,"width":130,"height":42,"text":"结账单","raw":"结账单","score":0.999},
+    {"id":"p1.1","page":1,"x":140,"y":900,"width":340,"height":30,"text":"亚朵酒店(杭州西湖店)","raw":"亚朵酒店（杭州西湖店）","score":0.995},
+    {"id":"p1.2","page":1,"x":50,"y":820,"width":120,"height":30,"text":"客人姓名","raw":"客人姓名","score":0.998},
+    {"id":"p1.3","page":1,"x":260,"y":820,"width":90,"height":30,"text":"赵敏","raw":"赵敏","score":0.997},
+    {"id":"p1.4","page":1,"x":50,"y":760,"width":100,"height":30,"text":"客房号","raw":"客房号","score":0.999},
+    {"id":"p1.5","page":1,"x":260,"y":760,"width":80,"height":30,"text":"1508","raw":"1508","score":0.999},
+    {"id":"p1.6","page":1,"x":50,"y":700,"width":120,"height":30,"text":"进店时间","raw":"进店时间","score":0.998},
+    {"id":"p1.7","page":1,"x":260,"y":700,"width":240,"height":30,"text":"2026-09-10 15:20","raw":"2026-09-10 15:20","score":0.996},
+    {"id":"p1.8","page":1,"x":50,"y":640,"width":120,"height":30,"text":"退房时间","raw":"退房时间","score":0.998},
+    {"id":"p1.9","page":1,"x":260,"y":640,"width":270,"height":30,"text":"2026-09-12 11:45:00","raw":"2026-09-12 11:45:00","score":0.995},
+    {"id":"p1.10","page":1,"x":50,"y":580,"width":70,"height":30,"text":"晚数","raw":"晚数","score":0.999},
+    {"id":"p1.11","page":1,"x":260,"y":580,"width":60,"height":30,"text":"2晚","raw":"2晚","score":0.998},
+    {"id":"p1.12","page":1,"x":50,"y":520,"width":120,"height":30,"text":"房费单价","raw":"房费单价","score":0.999},
+    {"id":"p1.13","page":1,"x":260,"y":520,"width":110,"height":30,"text":"390.00","raw":"390.00","score":0.999},
+    {"id":"p1.14","page":1,"x":50,"y":440,"width":120,"height":30,"text":"账单合计","raw":"账单合计","score":0.999},
+    {"id":"p1.15","page":1,"x":460,"y":422,"width":120,"height":30,"text":"780.00","raw":"780.00","score":0.998},
+    {"id":"p1.16","page":1,"x":50,"y":360,"width":120,"height":30,"text":"实付合计","raw":"实付合计","score":0.999},
+    {"id":"p1.17","page":1,"x":460,"y":360,"width":120,"height":30,"text":"780.00","raw":"780.00","score":0.999}
+  ]
+}

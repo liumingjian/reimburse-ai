@@ -1,0 +1,20 @@
+{
+  "about": "#480: pixel-scale Baidu ride itinerary screenshot/photo (mediaType: image) with mild OCR vertical jitter across table header and wrapped leg cells.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/baidu",
+  "missing": [],
+  "findings": [],
+  "facts": {
+    "applyDate": "2026-06-25",
+    "segmentCount": "1",
+    "itineraryTotal": "37.28",
+    "segments[0].date": "2026-06-18",
+    "segments[0].time": "13:21:09",
+    "segments[0].carrier": "曹操出行",
+    "segments[0].carType": "快车",
+    "segments[0].city": "广州",
+    "segments[0].origin": "甲甲甲甲(甲甲甲甲甲)",
+    "segments[0].destination": "乙乙乙乙乙乙(乙乙乙乙乙)乙乙乙",
+    "segments[0].amount": "37.28"
+  }
+}

@@ -2,11 +2,19 @@ import { cents, money } from '../../money-date';
 import { compact, joinedRows, matchSpan, matchWidestSpan, type ParseDoc } from '../doc';
 import { ruleSource, type Candidate, type Layout } from '../layout';
 import type { SlotFormat } from '../slots';
+import { HOTEL_ANCHOR_LABELS } from './labelled';
 
 const SOURCE = ruleSource('dining_receipt', 'labelled');
 const VERSION = '2';
 const TITLE = /^(小票|餐饮小票|结账单|消费小票|消费清单|顾客联)$/;
-const HOTEL = /(?:^|[,;，；])(入住日期|到店日期|抵店日期|离店日期|退房日期|房号|房间号)(?=:|[0-9A-Za-z]|$)/;
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const byLengthDesc = (a: string, b: string) => b.length - a.length;
+const CJK_HOTEL = [...HOTEL_ANCHOR_LABELS].filter((label) => !/^[A-Za-z0-9./-]+$/.test(label)).sort(byLengthDesc).map(escapeRegex);
+const ASCII_HOTEL = [...HOTEL_ANCHOR_LABELS].filter((label) => /^[A-Za-z0-9./-]+$/.test(label)).sort(byLengthDesc).map(escapeRegex);
+const HOTEL = new RegExp(
+  `(?:^|[,;，；])(?:(?:${CJK_HOTEL.join('|')})(?=:|[0-9A-Za-z]|$)|(?:${ASCII_HOTEL.join('|')})(?=:|[0-9]|[,;，；]|$))`,
+  'i',
+);
 const COMPLETE_SCALAR_FIELDS = /^(?:[^:0-9]+:[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)+$/;
 const PAID_LABELS = [['实付金额', '实付'], ['实收金额', '实收'], ['应付金额', '应付'], ['合计']];
 

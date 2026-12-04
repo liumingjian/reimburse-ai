@@ -1,0 +1,26 @@
+{
+  "about": "#480: pixel-scale Ruqi ride itinerary screenshot/photo (mediaType: image) with 2-line headers, contiguous OCR summary, wrapped endpoints, and endpoint-derived cities.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/ruqi",
+  "missing": [],
+  "findings": [],
+  "facts": {
+    "applyDate": "2026-06-25",
+    "segmentCount": "2",
+    "itineraryTotal": "58.40",
+    "segments[0].date": "2026-06-04",
+    "segments[0].time": "02:05:46",
+    "segments[0].carType": "经济型",
+    "segments[0].city": "广州市",
+    "segments[0].origin": "广州市甲甲甲南站北广场",
+    "segments[0].destination": "广州市乙乙乙天河科技园",
+    "segments[0].amount": "35.12",
+    "segments[1].date": "2026-06-18",
+    "segments[1].time": "13:02:57",
+    "segments[1].carType": "经济型",
+    "segments[1].city": "佛山市",
+    "segments[1].origin": "佛山市丙丙广场",
+    "segments[1].destination": "佛山市丁丁中心",
+    "segments[1].amount": "23.28"
+  }
+}

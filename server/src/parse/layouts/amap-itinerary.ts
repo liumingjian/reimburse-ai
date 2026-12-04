@@ -1,7 +1,7 @@
 import { cents, money } from '../../money-date';
 import { allJoinedRows, compact, matchSpan, type TextObservation } from '../doc';
 import { evidenceRef, ruleSource, type Candidate, type Finding, type Layout } from '../layout';
-import { cellRaw, cellText, itineraryTable } from './itinerary-table';
+import { cellRaw, cellText, itineraryTable, rowTolerance } from './itinerary-table';
 
 // `ride_itinerary/amap`: the 高德行程单 (Amap ride itinerary), a reference material listing each ride leg. PDF and image
 // alike: both arrive as positioned text observations. Ported from 50931a3:kernel/src/parse.mjs (`ride_itinerary`,
@@ -70,7 +70,7 @@ export const amapItinerary: Layout = {
     // not against the whole row: a real itinerary prints several fields on one baseline and splits a label from its
     // value, so the narrowest contiguous run of a row is the only haystack that holds exactly one field (ADR-0017:
     // the haystack narrows, the patterns stay fully anchored).
-    const lines = allJoinedRows(doc);
+    const lines = allJoinedRows(doc, rowTolerance(doc));
     const apply = matchSpan(lines, APPLY_DATE);
     if (apply) add('applyDate', apply.match[1], apply.span.observations);
 
