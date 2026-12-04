@@ -415,11 +415,18 @@ describe('end-to-end HTTP task scenarios with scanned PDFs and preprocessed phot
     expect(Buffer.from(pdfBytes.subarray(0, 5)).toString('latin1')).toBe('%PDF-');
     expect((await PDFDocument.load(pdfBytes)).getPageCount()).toBe(1);
 
-    // Editing a fact_correctable scanned-PDF field is admitted and invalidates the standing confirmation and print sheet.
+    // Editing a fact_correctable scanned-PDF date is admitted, invalidates the standing confirmation and print sheet,
+    // and dynamically flags nights_mismatch against parsed 天数=13 until nights is updated to 12.
     const edited = await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.checkIn`, answer: { value: '2026-08-10' } });
-    expect(edited.lines[0]?.date).toBe('2026-08-10');
     expect(edited.confirmation.status).toBe('invalidated');
     expect(edited.printSheet.status).toBe('stale');
+    expect(edited.pendingItems).toContainEqual(
+      expect.objectContaining({ itemId: `validation_failure.${folio.materialId}.nights_mismatch`, status: 'open' }),
+    );
+    const aligned = await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.nights`, answer: { value: '12' } });
+    expect(aligned.lines[0]?.date).toBe('2026-08-10');
+    expect(aligned.confirmation.status).toBe('invalidated');
+    expect(aligned.printSheet.status).toBe('stale');
   }, 180_000);
 
   it('flows a tilted, upside-down, shadowed faint-thermal folio photo through 材料盘点, 整单明细确认, and 打印稿', async () => {

@@ -588,4 +588,60 @@ describe('ride_itinerary/generic', () => {
     ]);
     expect(dispatch(missingColumn, LAYOUTS)).toMatchObject({ outcome: 'unrecognised', reason: 'no_layout' });
   });
+
+  it('uses scaled rowTolerance(doc) on jittered pixel-coordinate image inputs for title, applyDate, dateRange, and summary', () => {
+    const obs = (id: string, x: number, y: number, raw: string, height = 24): TextObservation => ({
+      id,
+      page: 1,
+      x,
+      y,
+      width: approxWidth(raw, height),
+      height,
+      text: normalise(raw),
+      raw,
+    });
+
+    // Each header line is split into two OCR boxes with 6px vertical jitter (> default 3pt PDF tolerance, <= 12px scaled tolerance).
+    const jitteredImage: ParseDoc = {
+      mediaType: 'image',
+      pageCount: 1,
+      codes: [],
+      observations: [
+        obs('p1.1', 80, 1200, '享道出行电子行'),
+        obs('p1.2', 260, 1194, '程单'),
+        obs('p1.3', 80, 1120, '申请日期：'),
+        obs('p1.4', 220, 1114, '2026-09-10'),
+        obs('p1.5', 80, 1050, '行程起止日期：'),
+        obs('p1.6', 280, 1044, '2026-09-01至2026-09-10'),
+        obs('p1.7', 80, 980, '共1笔行程，'),
+        obs('p1.8', 240, 974, '合计：42.00元'),
+        obs('p1.9', 60, 880, '序号'),
+        obs('p1.10', 180, 880, '上车时间'),
+        obs('p1.11', 380, 880, '城市'),
+        obs('p1.12', 490, 880, '起点'),
+        obs('p1.13', 680, 880, '终点'),
+        obs('p1.14', 860, 880, '金额(元)'),
+        obs('p1.15', 60, 800, '1'),
+        obs('p1.16', 180, 800, '09-05 08:30'),
+        obs('p1.17', 380, 800, '上海市'),
+        obs('p1.18', 490, 800, '虹桥火车站'),
+        obs('p1.19', 680, 800, '徐家汇'),
+        obs('p1.20', 860, 800, '42.00'),
+      ],
+    };
+
+    const outcome = recognised(jitteredImage);
+    expect(outcome).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', missing: [], findings: [] });
+    expect(values(outcome)).toEqual({
+      applyDate: '2026-09-10',
+      segmentCount: '1',
+      itineraryTotal: '42.00',
+      'segments[0].date': '2026-09-05',
+      'segments[0].time': '08:30',
+      'segments[0].city': '上海市',
+      'segments[0].origin': '虹桥火车站',
+      'segments[0].destination': '徐家汇',
+      'segments[0].amount': '42.00',
+    });
+  });
 });

@@ -39,6 +39,7 @@ import { LatestUploadRejections } from './LatestUploadRejections';
 import { DiningPreview } from './DiningPreview';
 import { DuplicateBlockers } from './DuplicateBlockers';
 import { PAGE_COPY } from './page-copy';
+import { canReparseMaterial, isReparseablePendingItem } from './reparse';
 
 // 待确认项页（核对页，铺满）：上面是紧凑的待确认项队列（图标、标题、文件名；已处理的变淡并带「已处理」标签），
 // 下面左边是原件栏（宽度跟着缩放后的原件走），右边占剩余宽度：标题与原因、补填表单（选择或逐段分摊），再往下是读出的字段。
@@ -58,18 +59,7 @@ const EVIDENCE_LABELS: Readonly<Record<Material['fields'][number]['evidence'], s
   missing: '缺失',
 };
 
-function canReparseMaterial(material: Material | undefined): boolean {
-  if (!material || material.status === 'excluded' || material.status === 'uploaded') return false;
-  if (material.kind === 'rail_ticket') return false;
-  if (material.kind === 'vat_invoice' && material.mediaType === 'pdf' && material.fields.length > 0 && material.fields.every((field) => field.editClass === 'fact_locked')) {
-    return false;
-  }
-  return true;
-}
-
-function isExcludeOnlyItem(item: PendingItem): boolean {
-  return item.kind === 'choice' && item.choices.length === 1 && item.choices[0]?.key === 'exclude';
-}
+const PHOTO_RETAKE_ITEM_PREFIXES = ['unrecognised.', 'missing_required.', 'validation_failure.'] as const;
 
 function Resolved() {
   return <StatusTag tone="success">已处理</StatusTag>;
@@ -492,18 +482,17 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   };
   // A resolved screenshot item the filer can still change (#332): reachable from the all-done view too.
   const diningAllowed = snapshot.allowedActions.includes('change_dining_evidence');
-  const reparseAllowed = snapshot.allowedActions.includes('reparse_material');
   const reopenable = (item: PendingItem) => (diningAllowed && (item.dining?.kind === 'receipt' || !!item.expenseDetails)) || item.screenshotGroup !== null && !item.screenshotGroup.locked && fieldAnswer(item.answer)[PENDING_CHOICE_KEY] !== 'exclude';
 
   // 选中项的详情：左边原件，右边标题、原因与表单，再往下是读出的字段。
   const detailOf = (item: PendingItem) => {
     const material = materialOf(item);
-    const showReparse = reparseAllowed && !isExcludeOnlyItem(item) && canReparseMaterial(material);
+    const showReparse = isReparseablePendingItem(item) && canReparseMaterial(snapshot, material);
     const showRetake =
       item.status === 'open' &&
       snapshot.allowedActions.includes('reopen_upload') &&
-      (material?.mediaType === 'image' || item.why.includes('重拍')) &&
-      (item.itemId.startsWith('unrecognised.') || item.itemId.startsWith('missing_required.'));
+      (item.retakeSuggested === true ||
+        (material?.mediaType === 'image' && PHOTO_RETAKE_ITEM_PREFIXES.some((prefix) => item.itemId.startsWith(prefix))));
     return (
       <section className="app-pending-detail" aria-label="待确认项详情">
         <div className="app-review-split">

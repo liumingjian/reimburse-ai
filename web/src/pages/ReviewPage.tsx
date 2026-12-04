@@ -214,11 +214,11 @@ function ReviewVerifyPanel({
             />
             <ActionGroup
               caption={
-                confirmed
-                  ? REVIEW_HIGHLIGHT_COPY.postConfirmEditNote
-                  : !canEdit
-                    ? '已开始报销填报，无法修改。'
-                    : '对照左侧原件核对，如识别有误可直接修改并重新校验。'
+                !canEdit
+                  ? '已开始报销填报，无法修改。'
+                  : confirmed
+                    ? REVIEW_HIGHLIGHT_COPY.postConfirmEditNote
+                    : undefined
               }
               error={editAction.error}
             >

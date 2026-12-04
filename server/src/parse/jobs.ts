@@ -136,26 +136,34 @@ export function createParseJobs(
           }
 
           // Phase 1 (strictly serialized): PDF/OCR L1 parse + escalation payload preparation.
-          const { outcome: l1Outcome, escalation } = await parseL1(next.input, { prepareEscalation: true });
+          const { outcome: l1Outcome, escalation, modality: l1Modality } = await parseL1(next.input, { prepareEscalation: true });
           if (closed || runAborted) break;
 
-          if (!escalation) {
-            if (!(await tasks.recordParse(taskId, next.runId, materialId, l1Outcome))) runAborted = true;
-            continue;
-          }
-
-          const modelId = modelIdFor(activeLlm, escalation.modality);
-          if (!modelId) {
-            if (!(await tasks.recordParse(taskId, next.runId, materialId, l1Outcome))) runAborted = true;
-            continue;
-          }
+          const modality =
+            escalation?.modality ??
+            l1Modality ??
+            (l1Outcome.outcome === 'recognised' && l1Outcome.ocrBacked
+              ? 'vision'
+              : next.input.mime === 'application/pdf'
+                ? 'text'
+                : 'vision');
+          const modelId = modelIdFor(activeLlm, modality);
+          const promptVersion = cachePromptVersion(activeLlm, escalation?.l1 ?? l1Outcome);
 
           // Phase 2a: Content-addressed SQLite cache lookup before acquiring any outbound concurrency slot.
-          const promptVersion = cachePromptVersion(activeLlm, escalation.l1);
-          const cached = llmCache ? await llmCache.get(next.blobSha256, promptVersion, modelId) : null;
-          if (closed || runAborted) break;
-          if (cached) {
-            if (!(await tasks.recordParse(taskId, next.runId, materialId, cached))) runAborted = true;
+          // Checked even when `escalation === null` so manual 「用 AI 重新识别」 outcomes on L1-passing files survive
+          // subsequent re-inventories with zero extra HTTP calls and zero value drift.
+          if (llmCache && modelId && l1Outcome.outcome !== 'failed') {
+            const cached = await llmCache.get(next.blobSha256, promptVersion, modelId);
+            if (closed || runAborted) break;
+            if (cached) {
+              if (!(await tasks.recordParse(taskId, next.runId, materialId, cached))) runAborted = true;
+              continue;
+            }
+          }
+
+          if (!escalation || !modelId) {
+            if (!(await tasks.recordParse(taskId, next.runId, materialId, l1Outcome))) runAborted = true;
             continue;
           }
 

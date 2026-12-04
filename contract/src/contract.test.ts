@@ -1,6 +1,6 @@
 // Pure schema tests that depend on the contract alone. Fixture-snapshot and mock-behaviour consistency tests live in web/src/mock/contract-consistency.test.ts.
 import { describe, expect, test } from 'vitest';
-import { CREATE_TASK_ERRORS, CreateTaskInputSchema, PENDING_ANSWER_ERRORS, isRealDate, validatePendingAnswer } from './actions';
+import { CREATE_TASK_ERRORS, CreateTaskInputSchema, PENDING_ANSWER_ERRORS, REPARSE_MATERIAL_ERRORS, isRealDate, validatePendingAnswer } from './actions';
 import { STAGE_DEFAULT_PAGE, pageAllowed, stageReached, type TaskStage } from './stage';
 import { UrlSchema } from './primitives';
 import { CHANNEL_ERRORS, PAIRING_ERRORS, PAIRING_STATUS_LABELS, executorVersionRefusal } from './channel';
@@ -14,6 +14,7 @@ import {
   LineReviewFieldSchema,
   LineSchema,
   PHOTO_RETAKE_COPY,
+  PendingItemSchema,
   REVIEW_HIGHLIGHT_COPY,
   isModelSource,
 } from './snapshot';
@@ -239,13 +240,46 @@ describe('分层复核高亮与重拍提示契约 (#486)', () => {
     expect(LineReviewFieldSchema.safeParse({ ...flag, reason: 'ocr' }).success).toBe(false);
   });
 
-  test('复核高亮与拍照重拍提示文案不含禁用词', () => {
+  test('复核高亮、拍照重拍提示与重新识别错误文案遵守术语表且不叙述界面按钮', () => {
     expect(REVIEW_HIGHLIGHT_COPY.badge).toBe('拍照/AI 识别，请核对原件');
-    for (const text of [REVIEW_HIGHLIGHT_COPY.badge, REVIEW_HIGHLIGHT_COPY.summary(2), PHOTO_RETAKE_COPY.unrecognised, PHOTO_RETAKE_COPY.missingRequired]) {
-      expect(text).not.toMatch(/模型|OCR|解析器|置信度|ERP|候选|[–—]/);
+    for (const text of [
+      REVIEW_HIGHLIGHT_COPY.badge,
+      REVIEW_HIGHLIGHT_COPY.summary(2),
+      PHOTO_RETAKE_COPY.unrecognised,
+      PHOTO_RETAKE_COPY.missingRequired,
+      PHOTO_RETAKE_COPY.validationFailure,
+      ...Object.values(REPARSE_MATERIAL_ERRORS),
+    ]) {
+      expect(text).not.toMatch(/模型|OCR|解析器|置信度|ERP|候选|识别结果|[–—]/);
     }
-    expect(PHOTO_RETAKE_COPY.unrecognised).toContain('用 AI 重新识别');
-    expect(PHOTO_RETAKE_COPY.unrecognised).toContain('手工补填');
-    expect(PHOTO_RETAKE_COPY.missingRequired).toContain('用 AI 重新识别');
+    for (const text of [PHOTO_RETAKE_COPY.unrecognised, PHOTO_RETAKE_COPY.missingRequired, PHOTO_RETAKE_COPY.validationFailure]) {
+      expect(text).toContain('重拍');
+      expect(text).not.toContain('用 AI 重新识别');
+      expect(text).not.toContain('手工补填');
+    }
+    for (const key of ['originalMissing', 'unconfigured', 'notApplicable', 'failed'] as const) {
+      expect(REPARSE_MATERIAL_ERRORS[key]).toContain('原有读数');
+    }
+  });
+
+  test('PendingItemSchema 支持可选 retakeSuggested: true 且默认省略', () => {
+    const baseItem = {
+      itemId: 'validation_failure.m1.dates_reversed',
+      materialId: 'm1',
+      title: '「水单.png」入住和离店日期颠倒',
+      why: PHOTO_RETAKE_COPY.validationFailure,
+      kind: 'choice' as const,
+      resolver: '要你处理' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+      allocation: null,
+      screenshotGroup: null,
+      manualKinds: [],
+      status: 'open' as const,
+      answer: null,
+    };
+    expect(PendingItemSchema.parse(baseItem).retakeSuggested).toBeUndefined();
+    expect(PendingItemSchema.parse({ ...baseItem, retakeSuggested: true }).retakeSuggested).toBe(true);
+    expect(PendingItemSchema.safeParse({ ...baseItem, retakeSuggested: false }).success).toBe(false);
   });
 });

@@ -450,6 +450,7 @@ describe('整单明细确认', () => {
     const panel = screen.getByRole('region', { name: '原件核对与修改' });
     expect(within(panel).getByTestId('doc-viewer')).toBeTruthy();
     expect(within(panel).getByText(REVIEW_HIGHLIGHT_COPY.badge)).toBeTruthy();
+    expect(within(panel).queryByText('对照左侧原件核对，如识别有误可直接修改并重新校验。')).toBeNull();
     const input = within(panel).getByLabelText('入住日期') as HTMLInputElement;
     expect(input.value).toBe('2026-08-09');
 
@@ -506,5 +507,6 @@ describe('整单明细确认', () => {
     );
     expect((within(screen.getByRole('region', { name: '原件核对与修改' })).getByLabelText('入住日期') as HTMLInputElement).disabled).toBe(true);
     expect((within(screen.getByRole('region', { name: '原件核对与修改' })).getByRole('button', { name: '保存修改' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(screen.getByRole('region', { name: '原件核对与修改' })).getByText('已开始报销填报，无法修改。')).toBeTruthy();
   });
 });

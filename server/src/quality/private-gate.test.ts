@@ -197,6 +197,38 @@ describe('pnpm test:private (#196)', () => {
     expect(REQUIRED_EXPECTATIONS['ride_itinerary/didi']).toEqual(['applyDate', 'segmentCount', 'itineraryTotal', 'segments[0].city']);
   });
 
+  it('requires a 通用 行程单 sample to write down its header and first leg expectations like baidu/ruqi', async () => {
+    expect(REQUIRED_EXPECTATIONS['ride_itinerary/generic']).toEqual([
+      'applyDate',
+      'segmentCount',
+      'itineraryTotal',
+      'segments[0].date',
+      'segments[0].city',
+      'segments[0].origin',
+      'segments[0].destination',
+      'segments[0].amount',
+    ]);
+
+    const full = {
+      applyDate: '2026-08-11',
+      segmentCount: '1',
+      itineraryTotal: '38.40',
+      'segments[0].date': '2026-08-11',
+      'segments[0].city': '上海市',
+      'segments[0].origin': '浦东机场',
+      'segments[0].destination': '张江',
+      'segments[0].amount': '38.40',
+    };
+    put('ride_itinerary/generic/complete.pdf', sample('ride_itinerary', 'generic', full));
+    expectFields('ride_itinerary/generic/complete.pdf', full);
+    put('ride_itinerary/generic/incomplete.pdf', sample('ride_itinerary', 'generic', full));
+    expectFields('ride_itinerary/generic/incomplete.pdf', { itineraryTotal: '38.40' });
+
+    const { code, report } = await run(root);
+    expect(report).toMatch(/ride_itinerary\/generic\s+pdf\s+\(expectations\)\s+1\/2\s+50\.0%\s+>= 100\.0%\s+FAIL/);
+    expect(code).toBe(1);
+  });
+
   it('skips cleanly (exit 0) when BAOX_PRIVATE_CORPUS is unset', async () => {
     const { code, report } = await run(undefined);
     expect(code).toBe(0);
@@ -307,9 +339,19 @@ describe('pnpm test:private (#196)', () => {
   });
 
   it('reports average per-material latency per group and an overall summary across groups (#485)', async () => {
-    // Group 1: ride_itinerary/generic pdf — 1 instant L1 hit.
-    put('ride_itinerary/generic/fast.pdf', sample('ride_itinerary', 'generic', { itineraryTotal: '38.40' }));
-    expectFields('ride_itinerary/generic/fast.pdf', { itineraryTotal: '38.40' });
+    // Group 1: ride_itinerary/generic pdf — 1 instant L1 hit with all required expectations.
+    const fastGeneric = {
+      applyDate: '2026-08-11',
+      segmentCount: '1',
+      itineraryTotal: '38.40',
+      'segments[0].date': '2026-08-10',
+      'segments[0].city': '上海市',
+      'segments[0].origin': '虹桥火车站',
+      'segments[0].destination': '徐家汇',
+      'segments[0].amount': '38.40',
+    };
+    put('ride_itinerary/generic/fast.pdf', sample('ride_itinerary', 'generic', fastGeneric));
+    expectFields('ride_itinerary/generic/fast.pdf', fastGeneric);
 
     // Group 2: hotel_folio/labelled image — 1 instant L1 hit + 1 delayed (~30ms) L2 rescue.
     put('hotel_folio/labelled/l1.jpg', sample('hotel_folio', 'labelled', { checkIn: '2026-08-09', checkOut: '2026-08-12' }));
@@ -337,10 +379,10 @@ describe('pnpm test:private (#196)', () => {
     // Average across 2 images with one 30ms delay should be noticeably > 10ms.
     expect(Number(imgLatency![1])).toBeGreaterThanOrEqual(10);
 
-    // Overall summary across all 3 files (2 L1 hits, 1 L2 rescue; 5 fields total: 3 L1, 2 L2).
+    // Overall summary across all 3 files (2 L1 hits, 1 L2 rescue; 12 fields total: 10 L1, 2 L2).
     expect(report).toMatch(/\(summary\)\s+all\s+\(l1-hit-rate\)\s+2\/3\s+66\.7%\s+-\s+info/);
     expect(report).toMatch(/\(summary\)\s+all\s+\(recognition\)\s+3\/3\s+100\.0%\s+-\s+info\s+2\/3\s+66\.7%\s+1/);
-    expect(report).toMatch(/\(summary\)\s+all\s+\(fields\)\s+5\/5\s+100\.0%\s+-\s+info\s+3\/5\s+60\.0%\s+2/);
+    expect(report).toMatch(/\(summary\)\s+all\s+\(fields\)\s+12\/12\s+100\.0%\s+-\s+info\s+10\/12\s+83\.3%\s+2/);
     const summaryLatency = /\(summary\)\s+all\s+\(avg-latency-ms\)\s+-\s+(\d+\.\d)ms\s+-\s+info/.exec(report);
     expect(summaryLatency).not.toBeNull();
     expect(Number(summaryLatency![1])).toBeGreaterThanOrEqual(8);
@@ -429,6 +471,7 @@ describe('pnpm test:private (#196)', () => {
           codes: [],
           observations: [
             obs('p1.1', 200, 780, '出行行程单'),
+            obs('p1.1b', 40, 760, '申请日期：2026-08-11'),
             obs('p1.2', 40, 740, '共计1笔行程，合计38.40元'),
             obs('p1.3', 40, 700, '序号'),
             obs('p1.4', 100, 700, '上车时间'),
@@ -509,6 +552,7 @@ describe('pnpm test:private (#196)', () => {
         return {
           content: {
             kind: 'ride_itinerary',
+            applyDate: { value: '2026-08-12', quote: '2026-08-12' },
             segmentCount: { value: '1', quote: '共1笔' },
             itineraryTotal: { value: '42.50', quote: '车费 42.50' },
             segments: [
@@ -549,15 +593,25 @@ describe('pnpm test:private (#196)', () => {
 
     put('ride_itinerary/generic/standard.pdf', 'l1-itinerary');
     expectFields('ride_itinerary/generic/standard.pdf', {
+      applyDate: '2026-08-11',
       segmentCount: '1',
       itineraryTotal: '38.40',
+      'segments[0].date': '2026-08-10',
       'segments[0].city': '上海市',
+      'segments[0].origin': '虹桥火车站',
+      'segments[0].destination': '徐家汇',
+      'segments[0].amount': '38.40',
     });
     put('ride_itinerary/generic/unusual.pdf', 'l2-itinerary');
     expectFields('ride_itinerary/generic/unusual.pdf', {
+      applyDate: '2026-08-12',
       segmentCount: '1',
       itineraryTotal: '42.50',
+      'segments[0].date': '2026-08-11',
       'segments[0].city': '上海市',
+      'segments[0].origin': '人民广场',
+      'segments[0].destination': '陆家嘴',
+      'segments[0].amount': '42.50',
     });
     put('hotel_folio/labelled/clear.jpg', 'l1-folio-photo');
     expectFields('hotel_folio/labelled/clear.jpg', { checkIn: '2026-08-09', checkOut: '2026-08-12' });
@@ -585,12 +639,13 @@ describe('pnpm test:private (#196)', () => {
     const imgLatency = /hotel_folio\/labelled\s+image\s+\(avg-latency-ms\)\s+-\s+(\d+\.\d)ms\s+-\s+info/.exec(report);
     expect(imgLatency).not.toBeNull();
     expect(Number(imgLatency![1])).toBeGreaterThanOrEqual(10);
-    // Unrecognised group stayed unrecognised despite L2 attempting forbidden vat_invoice.
-    expect(report).toMatch(/unrecognised\s+pdf\s+\(recognition\)\s+1\/1\s+100\.0%\s+>= 100\.0%\s+ok\s+1\/1\s+100\.0%\s+0/);
-    // Overall summary: 5 files (3 L1 hits, 2 L2 rescues; 10 field checks: 5 L1, 5 L2).
-    expect(report).toMatch(/\(summary\)\s+all\s+\(l1-hit-rate\)\s+3\/5\s+60\.0%\s+-\s+info/);
-    expect(report).toMatch(/\(summary\)\s+all\s+\(recognition\)\s+5\/5\s+100\.0%\s+-\s+info\s+3\/5\s+60\.0%\s+2/);
-    expect(report).toMatch(/\(summary\)\s+all\s+\(fields\)\s+10\/10\s+100\.0%\s+-\s+info\s+5\/10\s+50\.0%\s+5/);
+    // Unrecognised group stayed unrecognised despite L2 attempting forbidden vat_invoice; L2 was invoked so L1 hit is 0/1.
+    expect(report).toMatch(/unrecognised\s+pdf\s+\(l1-hit-rate\)\s+0\/1\s+0\.0%\s+-\s+info/);
+    expect(report).toMatch(/unrecognised\s+pdf\s+\(recognition\)\s+1\/1\s+100\.0%\s+>= 100\.0%\s+ok\s+0\/1\s+0\.0%\s+0/);
+    // Overall summary: 5 files (2 L1-local hits, 2 L2 rescues, 1 L2-invoked unrecognised; 20 field checks: 10 L1, 10 L2).
+    expect(report).toMatch(/\(summary\)\s+all\s+\(l1-hit-rate\)\s+2\/5\s+40\.0%\s+-\s+info/);
+    expect(report).toMatch(/\(summary\)\s+all\s+\(recognition\)\s+5\/5\s+100\.0%\s+-\s+info\s+2\/5\s+40\.0%\s+2/);
+    expect(report).toMatch(/\(summary\)\s+all\s+\(fields\)\s+20\/20\s+100\.0%\s+-\s+info\s+10\/20\s+50\.0%\s+10/);
   });
 
   it('never leaks canary file names, paths, prompt text, model raw output, credentials, or field values on L2 runs (#485)', async () => {
@@ -666,5 +721,106 @@ describe('pnpm test:private (#196)', () => {
     ]) {
       expect(report).not.toContain(canary);
     }
+  });
+
+  it('does not count low-OCR (< 0.90) photos when L2 is off/degraded or L2-invoked unrecognised samples as L1 hits', async () => {
+    const obs = (id: string, x: number, y: number, raw: string, score?: number): TextObservation => ({
+      id,
+      page: 1,
+      x,
+      y,
+      width: Math.max(12, raw.length * 7),
+      height: 12,
+      text: normalise(raw),
+      raw,
+      ...(score !== undefined ? { score } : {}),
+    });
+
+    const lowOcrFolio: ParseDoc = {
+      mediaType: 'image',
+      pageCount: 1,
+      codes: [],
+      observations: [
+        obs('p1.1', 40, 780, '入住日期：2026-08-09', 0.72),
+        obs('p1.2', 40, 740, '离店日期：2026-08-12', 0.99),
+        obs('p1.3', 40, 700, '消费合计：880.00', 0.99),
+      ],
+    };
+    const clearFolio: ParseDoc = {
+      mediaType: 'image',
+      pageCount: 1,
+      codes: [],
+      observations: [
+        obs('p1.1', 40, 780, '入住日期：2026-08-09', 0.99),
+        obs('p1.2', 40, 740, '离店日期：2026-08-12', 0.99),
+        obs('p1.3', 40, 700, '消费合计：880.00', 0.99),
+      ],
+    };
+    const miscDoc: ParseDoc = {
+      mediaType: 'pdf',
+      pageCount: 1,
+      codes: [],
+      observations: [obs('p1.1', 40, 760, '普通会议纪要')],
+    };
+
+    const docs = new Map<string, ParseDoc>([
+      ['low-ocr', lowOcrFolio],
+      ['clear', clearFolio],
+      ['misc', miscDoc],
+    ]);
+    const readers: DocReaders = {
+      pdf: async (bytes) => docs.get(new TextDecoder().decode(bytes))!,
+      image: async (bytes) => docs.get(new TextDecoder().decode(bytes))!,
+    };
+
+    put('hotel_folio/labelled/low.jpg', 'low-ocr');
+    expectFields('hotel_folio/labelled/low.jpg', { checkIn: '2026-08-09', checkOut: '2026-08-12' });
+    put('hotel_folio/labelled/clear.jpg', 'clear');
+    expectFields('hotel_folio/labelled/clear.jpg', { checkIn: '2026-08-09', checkOut: '2026-08-12' });
+    put('unrecognised/misc.pdf', 'misc');
+
+    // 1. L2 OFF: low-OCR photo (< 0.90) is NOT counted as an L1 hit (1/2 for folio), while unrecognised stayed L1-local (1/1).
+    const offLines: string[] = [];
+    const offCode = await runPrivateGate(root, {
+      parse: (input) => parseMaterial(input, readers, LAYOUTS, { llm: null }),
+      out: (line) => offLines.push(line),
+    });
+    const offReport = offLines.join('\n');
+    expect(offCode).toBe(0);
+    expect(offReport).toMatch(/hotel_folio\/labelled\s+image\s+\(l1-hit-rate\)\s+1\/2\s+50\.0%\s+-\s+info/);
+    expect(offReport).toMatch(/hotel_folio\/labelled\s+image\s+\(recognition\)\s+2\/2\s+100\.0%\s+>= 98\.0%\s+ok\s+1\/2\s+50\.0%\s+0/);
+    expect(offReport).toMatch(/unrecognised\s+pdf\s+\(l1-hit-rate\)\s+1\/1\s+100\.0%\s+-\s+info/);
+    expect(offReport).toMatch(/\(summary\)\s+all\s+\(l1-hit-rate\)\s+2\/3\s+66\.7%\s+-\s+info/);
+
+    // 2. L2 ON (vision fails HTTP 500 degrading to L1; text returns unknown for unrecognised):
+    // neither the degraded low-OCR photo nor the L2-invoked unrecognised sample counts as an L1 hit!
+    fakeServer = await startFakeOpenAiServer((req) => {
+      if (req.model === 'fake-vision') return { status: 500, json: { error: { message: 'vision down' } } };
+      return { content: { kind: 'unknown' } };
+    });
+    const llm: LlmConfig = {
+      baseUrl: fakeServer.baseUrl,
+      apiKey: 'test-key',
+      textModel: 'fake-text',
+      visionModel: 'fake-vision',
+      timeoutMs: 5_000,
+      concurrency: 2,
+    };
+    const onLines: string[] = [];
+    const onCode = await runPrivateGate(root, {
+      parse: (input) =>
+        parseMaterial(input, readers, LAYOUTS, {
+          llm,
+          prepareVisionImages: async () => [{ mime: 'image/jpeg', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }],
+        }),
+      out: (line) => onLines.push(line),
+    });
+    const onReport = onLines.join('\n');
+    expect(onCode).toBe(0);
+    expect(fakeServer.requests).toHaveLength(2);
+    expect(onReport).toMatch(/hotel_folio\/labelled\s+image\s+\(l1-hit-rate\)\s+1\/2\s+50\.0%\s+-\s+info/);
+    expect(onReport).toMatch(/unrecognised\s+pdf\s+\(l1-hit-rate\)\s+0\/1\s+0\.0%\s+-\s+info/);
+    expect(onReport).toMatch(/unrecognised\s+pdf\s+\(recognition\)\s+1\/1\s+100\.0%\s+>= 100\.0%\s+ok\s+0\/1\s+0\.0%\s+0/);
+    expect(onReport).toMatch(/\(summary\)\s+all\s+\(l1-hit-rate\)\s+1\/3\s+33\.3%\s+-\s+info/);
   });
 });

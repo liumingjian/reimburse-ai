@@ -1,13 +1,16 @@
 import type { MaterialKind } from '@baox/contract';
-import { KINDS } from '../kind-policy';
-import { cents, daysBetween, isoDate, money } from '../money-date';
+import { cents, isoDate, money } from '../money-date';
 import { normalise } from './doc';
 import type { ParseOutcome, Recognised } from './dispatch';
 import type { Candidate, Finding } from './layout';
-import { einvoice, QR_SOURCE, readQr } from './layouts/einvoice';
+import { municipalPrefix, NON_CITY_ADMIN, sameRouteCity } from './layouts/dated-itinerary';
+import { applyQrEvidence, readQr } from './layouts/einvoice';
 import { cityOfInvoiceCode } from './layouts/taxi';
 import { LLM_PROMPT_VERSION, modelSource, type LlmModality } from './llm-config';
 import { SLOTS, vatItemCategory } from './slots';
+import { checkPaymentScreenshot, checkTaxiReceipt, checkVatInvoice, hotelFolioStayFindings } from './validators';
+
+export { municipalPrefix, sameRouteCity };
 
 // Extensible L2 kind-handler registry and L3 independent deterministic judges (ADR-0044).
 // Registers independent handlers (`ride_itinerary`, `hotel_folio`, `dining_receipt`, OCR-only `payment_screenshot` and
@@ -94,21 +97,20 @@ export function parseClockTime(raw: string): string | null {
   return match[3] !== undefined ? `${padded}:${match[2]}:${match[3]}` : `${padded}:${match[2]}`;
 }
 
-// Municipal prefix helper matching `dated-itinerary.ts`: only an explicit `XX市` prefix at the start of both endpoints
-// counts as derived city evidence; provinces/autonomous regions and landmarks never count.
-const MUNICIPAL_PREFIX = /^([\p{Script=Han}]{2,8}?市)/u;
-const NON_CITY_ADMIN = /(省|自治区|自治州|地区)/;
 const CITY_NAME_SHAPE = /^[\p{Script=Han}]{2,10}市?$/u;
 
-export function municipalPrefix(address: string | null | undefined): string | null {
-  if (!address) return null;
-  const hit = MUNICIPAL_PREFIX.exec(normalise(address))?.[1] ?? null;
-  return hit && !NON_CITY_ADMIN.test(hit) ? hit : null;
-}
-
-export function sameRouteCity(origin: string | null | undefined, destination: string | null | undefined): string | null {
-  const from = municipalPrefix(origin);
-  return from && from === municipalPrefix(destination) ? from : null;
+// Reject landmark-based city guesses: the city name itself must appear verbatim in the quote (and in clean PDF text
+// when `docText` is provided).
+function validatedExplicitCity(quoted: QuotedValue | null, docText?: string): { value: string; quote: string } | null {
+  if (!quoted) return null;
+  const city = normalise(quoted.value);
+  if (!CITY_NAME_SHAPE.test(city) || NON_CITY_ADMIN.test(city)) return null;
+  const core = city.replace(/市$/, '');
+  if (core.length < 2) return null;
+  const quoteNorm = normalise(quoted.quote);
+  const docNorm = docText ? normalise(docText) : null;
+  if (!quoteNorm.includes(core) || (docNorm !== null && !docNorm.includes(core))) return null;
+  return { value: city, quote: quoted.quote };
 }
 
 function validatedCity(
@@ -122,18 +124,8 @@ function validatedCity(
   // Cross-city explicit municipal prefixes cannot collapse to a single city.
   if (fromPrefix && toPrefix && fromPrefix !== toPrefix) return null;
 
-  if (quoted) {
-    const city = normalise(quoted.value);
-    if (CITY_NAME_SHAPE.test(city) && !NON_CITY_ADMIN.test(city)) {
-      const core = city.replace(/市$/, '');
-      const quoteNorm = normalise(quoted.quote);
-      const docNorm = context.docText ? normalise(context.docText) : null;
-      // Reject landmark-based city guesses: the city name itself must appear verbatim in the quote (and in clean PDF text).
-      if (core.length >= 2 && quoteNorm.includes(core) && (docNorm === null || docNorm.includes(core))) {
-        return { value: city, quote: quoted.quote, derived: false };
-      }
-    }
-  }
+  const explicit = validatedExplicitCity(quoted, context.docText);
+  if (explicit) return { ...explicit, derived: false };
 
   const derived = sameRouteCity(origin, destination);
   if (derived) {
@@ -235,9 +227,9 @@ const rideItineraryHandler: LlmKindHandler = {
     if (totalQuoted && declaredTotal !== null) add('itineraryTotal', money(declaredTotal), totalQuoted.quote);
 
     const rawSegments = Array.isArray(raw['segments']) ? raw['segments'] : [];
-    const parsedLegs = rawSegments.map((entry, idx) => {
+    const parsedLegs = rawSegments.map((entry) => {
       const seg = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : {};
-      const index = typeof seg['index'] === 'number' && Number.isInteger(seg['index']) ? seg['index'] : idx + 1;
+      const index = typeof seg['index'] === 'number' && Number.isInteger(seg['index']) ? seg['index'] : null;
       const dateQuoted = readQuotedField(seg, 'date');
       const date = dateQuoted ? parseStrictCalendarDate(dateQuoted.value) : null;
       const timeQuoted = readQuotedField(seg, 'time');
@@ -262,12 +254,19 @@ const rideItineraryHandler: LlmKindHandler = {
     }
     parsedLegs.forEach((leg, i) => {
       const no = i + 1;
-      if (leg.index !== no) refuse(`segment_index_unexpected.${no}`, `第 ${no} 段的序号读成了 ${leg.index}；整块不采用。`);
+      if (leg.index !== no) {
+        refuse(
+          `segment_index_unexpected.${no}`,
+          leg.index === null ? `第 ${no} 段的序号没读到有效整数；整块不采用。` : `第 ${no} 段的序号读成了 ${leg.index}；整块不采用。`,
+        );
+      }
       if (!leg.date) refuse(`segment_field_unreadable.${no}.date`, `第 ${no} 段的用车日期没读到有效值；整块不采用。`);
       if (leg.amount === null) refuse(`segment_field_unreadable.${no}.amount`, `第 ${no} 段的金额没读到；整块不采用。`);
       if (!leg.origin || !leg.destination) refuse(`route_incomplete.${no}`, `第 ${no} 段的起点或终点没有完整读到，不能用半截路线。`);
     });
-    if (declaredTotal !== null && parsedLegs.length > 0 && parsedLegs.every((leg) => leg.amount !== null)) {
+    if (declaredTotal === null) {
+      refuse('segment_total_missing', '行程单合计没读到有效金额，无法核对逐段金额守恒；整块不采用。');
+    } else if (parsedLegs.length > 0 && parsedLegs.every((leg) => leg.amount !== null)) {
       const sum = parsedLegs.reduce((acc, leg) => acc + (leg.amount ?? 0), 0);
       if (sum !== declaredTotal) {
         refuse('segment_total_mismatch', `逐段金额合计 ${money(sum)}，行程单合计 ${money(declaredTotal)}，对不上；整块不采用。`);
@@ -353,19 +352,13 @@ const hotelFolioHandler: LlmKindHandler = {
 
     if (candidates.length === 0) return null;
 
-    if (checkIn && checkOut && checkIn === checkOut) {
-      findings.push({ kind: 'advisory', code: 'same_day_stay', message: `入住与离店同日（${checkIn}），可能为凌晨入住，请核对原件。` });
-    }
-    if (checkIn && checkOut && checkOut < checkIn) {
-      findings.push({ kind: 'validation', code: 'dates_reversed', message: `离店日期 ${checkOut} 早于入住日期 ${checkIn}，日期颠倒。` });
-    }
-    if (checkIn && checkOut && nights !== null && daysBetween(checkIn, checkOut) !== nights) {
-      findings.push({
-        kind: 'validation',
-        code: 'nights_mismatch',
-        message: `入住 ${checkIn} 到离店 ${checkOut} 是 ${daysBetween(checkIn, checkOut)} 晚，结账单写的是 ${nights} 晚。`,
-      });
-    }
+    findings.push(
+      ...hotelFolioStayFindings({
+        ...(checkIn ? { checkIn } : {}),
+        ...(checkOut ? { checkOut } : {}),
+        ...(nights !== null ? { nights: String(nights) } : {}),
+      }),
+    );
 
     return buildL2Recognised({ kind: 'hotel_folio', kindLabel: '酒店结账单', candidates, findings, context });
   },
@@ -513,7 +506,7 @@ const paymentScreenshotHandler: LlmKindHandler = {
     }
 
     if (candidates.length === 0) return null;
-    if (KINDS.payment_screenshot.check?.(values)) return null;
+    if (checkPaymentScreenshot(values)) return null;
 
     return buildL2Recognised({ kind: 'payment_screenshot', kindLabel: '支付截图', candidates, findings: [], context });
   },
@@ -549,16 +542,6 @@ function parseTaxiDate(raw: string): { date: string; derived: boolean } | null {
   return parsed ? { date: parsed, derived: true } : null;
 }
 
-function validatedExplicitCity(quoted: QuotedValue | null): { value: string; quote: string } | null {
-  if (!quoted) return null;
-  const city = normalise(quoted.value);
-  if (!CITY_NAME_SHAPE.test(city) || NON_CITY_ADMIN.test(city)) return null;
-  const core = city.replace(/市$/, '');
-  if (core.length < 2) return null;
-  const quoteNorm = normalise(quoted.quote);
-  return quoteNorm.includes(core) ? { value: city, quote: quoted.quote } : null;
-}
-
 const taxiReceiptHandler: LlmKindHandler = {
   kind: 'taxi_receipt',
   allowIndependentClassification: true,
@@ -581,7 +564,7 @@ const taxiReceiptHandler: LlmKindHandler = {
     let validCode: string | null = null;
     if (codeQuoted) {
       const cleaned = normalise(codeQuoted.value).replace(/\s+/g, '');
-      const checkErr = KINDS.taxi_receipt.check?.({ invoiceCode: cleaned }) ?? null;
+      const checkErr = checkTaxiReceipt({ invoiceCode: cleaned });
       if (checkErr) {
         findings.push({ kind: 'validation', code: 'invalid_invoice_code', message: checkErr });
       } else {
@@ -593,7 +576,7 @@ const taxiReceiptHandler: LlmKindHandler = {
     const numberQuoted = readQuotedField(raw, 'invoiceNumber');
     if (numberQuoted) {
       const cleaned = normalise(numberQuoted.value).replace(/\s+/g, '');
-      const checkErr = KINDS.taxi_receipt.check?.({ invoiceNumber: cleaned }) ?? null;
+      const checkErr = checkTaxiReceipt({ invoiceNumber: cleaned });
       if (checkErr) {
         findings.push({ kind: 'validation', code: 'invalid_invoice_number', message: checkErr });
       } else {
@@ -652,8 +635,8 @@ const taxiReceiptHandler: LlmKindHandler = {
     }
 
     if (candidates.length === 0 && findings.length === 0) return null;
-    // Final defense-in-depth check against KINDS.taxi_receipt.check on adopted values.
-    const finalErr = KINDS.taxi_receipt.check?.(values) ?? null;
+    // Final defense-in-depth check against shared taxi receipt validator on adopted values.
+    const finalErr = checkTaxiReceipt(values);
     if (finalErr && !findings.some((f) => f.kind === 'validation')) {
       findings.push({ kind: 'validation', code: 'invalid_invoice_code', message: finalErr });
     }
@@ -682,12 +665,6 @@ const VAT_INVOICE_REPAIR_SCHEMA_PROMPT = `当且仅当该拍照或扫描件已�
 注意：绝对不要用价税合计、不含税金额、税额三者互相反算；模糊或遮挡看不清的字段必须填 null（宁缺毋猜）。`;
 
 const VAT_TAX_ID = /^[0-9A-Z]{15,20}$/;
-const VAT_QR_FIELD_LABELS: Readonly<Record<string, string>> = {
-  invoiceNumber: '发票号码',
-  issueDate: '开票日期',
-  totalAmount: '价税合计',
-  invoiceType: '票种',
-};
 
 function normaliseVatInvoiceType(raw: string): '专票' | '普票' | null {
   const cleaned = normalise(raw).replace(/\s+/g, '');
@@ -745,7 +722,7 @@ const vatInvoiceHandler: LlmKindHandler = {
     const numberQuoted = readQuotedField(raw, 'invoiceNumber');
     if (numberQuoted) {
       const cleaned = normalise(numberQuoted.value).replace(/\s+/g, '');
-      const checkErr = KINDS.vat_invoice.check?.({ invoiceNumber: cleaned }) ?? null;
+      const checkErr = checkVatInvoice({ invoiceNumber: cleaned });
       if (checkErr) {
         findings.push({ kind: 'validation', code: 'invalid_invoice_number', message: checkErr });
       } else {
@@ -795,26 +772,10 @@ const vatInvoiceHandler: LlmKindHandler = {
 
     // Preserve QR candidates and advisories (match / differs / unreadable) identically to `einvoice.ts`.
     const qr = readValidEinvoiceQr(context.codes);
-    if (!qr) {
-      findings.push({ kind: 'advisory', code: 'qr_unreadable', message: '二维码无法识读，仅作提示：以票面为准' });
-    } else {
-      const face = new Map(candidates.map((c) => [c.key, c.value]));
-      const agreed: string[] = [];
-      const differed: string[] = [];
-      for (const [key, value] of Object.entries(qr)) {
-        candidates.push({ key, value, source: QR_SOURCE, parserVersion: einvoice.version, evidence: 'explicit', refs: [] });
-        const text = face.get(key);
-        if (text === undefined) continue;
-        const label = VAT_QR_FIELD_LABELS[key] ?? key;
-        if (text === value) agreed.push(label);
-        else differed.push(`${label} 票面 ${text}，二维码 ${value}`);
-      }
-      if (differed.length > 0) {
-        findings.push({ kind: 'advisory', code: 'qr_differs', message: `二维码与票面不一致，仅作提示，以票面为准：${differed.join('；')}` });
-      } else if (agreed.length > 0) {
-        findings.push({ kind: 'advisory', code: 'qr_match', message: `二维码核对一致：${agreed.join('、')}` });
-      }
-    }
+    applyQrEvidence(qr, candidates, findings, {
+      unreadableMessage: '二维码无法识读，仅作提示：以票面为准',
+      requireAgreed: true,
+    });
 
     // Exact-cent conservation check (net + tax === total); never back-calculate missing amounts.
     const qrTotalCents = qr?.['totalAmount'] ? cents(qr['totalAmount']) : null;

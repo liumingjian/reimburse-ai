@@ -2,7 +2,7 @@ import { cents, isoDate } from '../../money-date';
 import { allJoinedRows, matchSpan, type ParseDoc, type TextObservation } from '../doc';
 import type { Layout } from '../layout';
 import { parseDatedItinerary, type DateRange, type DatedColumn, type ItinerarySummary } from './dated-itinerary';
-import { itineraryTable, type ItineraryTable } from './itinerary-table';
+import { itineraryTable, rowTolerance, type ItineraryTable } from './itinerary-table';
 
 // `ride_itinerary/generic`: generic header-driven 行程单 parser (ADR-0044, L1 generic band).
 // Runs only when zero exact layouts match. Recognises standard ride-hailing itineraries across long-tail platforms
@@ -85,7 +85,7 @@ function tableOf(doc: ParseDoc): ItineraryTable<GenericColumn> | null {
 }
 
 function summaryOf(doc: ParseDoc): ItinerarySummary | null {
-  const lines = allJoinedRows(doc);
+  const lines = allJoinedRows(doc, rowTolerance(doc));
   const countFirst = matchSpan(lines, COMBINED_COUNT_FIRST);
   if (countFirst) {
     const total = cents(countFirst.match[2] ?? '');
@@ -107,7 +107,7 @@ function summaryOf(doc: ParseDoc): ItinerarySummary | null {
 }
 
 function applyDateOf(doc: ParseDoc): { value: string; observations: readonly TextObservation[] } | null {
-  const lines = allJoinedRows(doc);
+  const lines = allJoinedRows(doc, rowTolerance(doc));
   const strict = matchSpan(lines, APPLY_DATE_STRICT);
   if (strict) {
     const value = isoDate(Number(strict.match[1]), Number(strict.match[3]), Number(strict.match[4]));
@@ -124,7 +124,7 @@ function applyDateOf(doc: ParseDoc): { value: string; observations: readonly Tex
 }
 
 function dateRangeOf(doc: ParseDoc): DateRange | null {
-  const found = matchSpan(allJoinedRows(doc), DATE_RANGE);
+  const found = matchSpan(allJoinedRows(doc, rowTolerance(doc)), DATE_RANGE);
   if (!found) return null;
   const from = isoDate(Number(found.match[1]), Number(found.match[3]), Number(found.match[4]));
   const to = isoDate(Number(found.match[5]), Number(found.match[7]), Number(found.match[8]));
@@ -139,7 +139,7 @@ export const genericItinerary: Layout = {
   label: '网约车行程单（通用）',
 
   recognise(doc) {
-    return matchSpan(allJoinedRows(doc), TITLE) !== null && tableOf(doc) !== null;
+    return matchSpan(allJoinedRows(doc, rowTolerance(doc)), TITLE) !== null && tableOf(doc) !== null;
   },
 
   parse(doc) {

@@ -4,7 +4,7 @@ import { isPhotoOrScanned, modalityOf, shouldEscalate } from './escalate';
 import type { Layout } from './layout';
 import { LAYOUTS } from './layouts';
 import { serializeDocText, type VisionImage } from './llm-client';
-import type { LlmConfig } from './llm-config';
+import type { LlmConfig, LlmModality } from './llm-config';
 import { canAttemptL2, executeL2Fallback, runL2Fallback, type EscalationPayload, type L2ExecutionOptions, type L2ExecutionResult } from './llm-fallback';
 import { mediumOf, readDoc } from './media';
 import { OcrFailedError, reasonOf, UnreadableDocumentError, type DocReaders } from './readers';
@@ -30,6 +30,7 @@ export type L1Options = {
 export type L1Result = {
   outcome: ParseOutcome;
   escalation: EscalationPayload | null;
+  modality?: LlmModality;
 };
 
 export type ParseMaterialOptions = {
@@ -76,22 +77,28 @@ export async function runL1(
     return { outcome: { outcome: 'failed', retryable: false, reason: reasonOf(error) }, escalation: null };
   }
 
-  if (options.prepareEscalation === false) return { outcome: l1, escalation: null };
+  const modality = modalityOf(doc);
+  const autoReason = shouldEscalate(doc, l1);
+  if (l1.outcome === 'recognised' && autoReason === 'low_ocr_confidence') {
+    l1 = { ...l1, l1LowOcr: true };
+  }
 
-  const reason = shouldEscalate(doc, l1) ?? (options.forceL2 && l1.outcome !== 'failed' ? 'unrecognised' : null);
-  if (!reason) return { outcome: l1, escalation: null };
+  if (options.prepareEscalation === false) return { outcome: l1, escalation: null, modality };
+
+  const reason = autoReason ?? (options.forceL2 && l1.outcome !== 'failed' ? 'unrecognised' : null);
+  if (!reason) return { outcome: l1, escalation: null, modality };
 
   const ocrBacked = isPhotoOrScanned(doc);
   if (!canAttemptL2({ l1, ocrBacked, codes: doc.codes })) {
-    return { outcome: l1, escalation: null };
+    return { outcome: l1, escalation: null, modality };
   }
 
-  const modality = modalityOf(doc);
   if (modality === 'text') {
     const text = serializeDocText(doc);
-    if (!text.trim()) return { outcome: l1, escalation: null };
+    if (!text.trim()) return { outcome: l1, escalation: null, modality };
     return {
       outcome: l1,
+      modality,
       escalation: {
         materialId: input.materialId,
         fileName: input.fileName,
@@ -110,12 +117,13 @@ export async function runL1(
   try {
     images = await prepareVision(input, doc);
   } catch {
-    return { outcome: l1, escalation: null };
+    return { outcome: l1, escalation: null, modality };
   }
-  if (images.length === 0) return { outcome: l1, escalation: null };
+  if (images.length === 0) return { outcome: l1, escalation: null, modality };
 
   return {
     outcome: l1,
+    modality,
     escalation: {
       materialId: input.materialId,
       fileName: input.fileName,

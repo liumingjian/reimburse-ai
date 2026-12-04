@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { App } from '../App';
-import { ALLOCATION_ERRORS, PAYMENT_SCREENSHOT_ERRORS, PENDING_ANSWER_ERRORS, PHOTO_RETAKE_COPY, STALE_STEP_NOTICE, STAY_TRIO_COPY } from '@baox/contract';
+import { ALLOCATION_ERRORS, PAYMENT_SCREENSHOT_ERRORS, PENDING_ANSWER_ERRORS, PHOTO_RETAKE_COPY, REPARSE_MATERIAL_ERRORS, STALE_STEP_NOTICE, STAY_TRIO_COPY } from '@baox/contract';
 import { ALLOCATION_GIVE_UP_NOTE, GIVEN_UP_TITLE, givenUpNote } from '../mock/fixtures/inventory';
 import { t1Snapshot } from '../mock/fixtures/tasks';
 import { createMockAdapter } from '../mock/mock-adapter';
@@ -599,7 +599,7 @@ describe('单份材料「用 AI 重新识别」', () => {
     const adapter = createMockAdapter({ seed: 'pending', fault: null });
     const reparse = vi.spyOn(adapter, 'reparseMaterial').mockResolvedValueOnce({
       ok: false,
-      error: { code: 'ai_reparse_failed', message: 'AI 重新识别暂时不可用，已保留原有识别结果；请稍后重试或对照原件手工补填。' },
+      error: { code: 'ai_reparse_failed', message: REPARSE_MATERIAL_ERRORS.failed },
       snapshot: null,
     });
     const wrapper = (allowedActions: typeof snapshot.allowedActions) => (
@@ -611,7 +611,7 @@ describe('单份材料「用 AI 重新识别」', () => {
     const button = within(detail()).getByRole('button', { name: '用 AI 重新识别' });
     fireEvent.click(button);
     await waitFor(() => expect(reparse).toHaveBeenCalledWith('T1', 'm09', snapshot.step.stepToken));
-    expect(await within(detail()).findByText('AI 重新识别暂时不可用，已保留原有识别结果；请稍后重试或对照原件手工补填。')).toBeTruthy();
+    expect(await within(detail()).findByText(REPARSE_MATERIAL_ERRORS.failed)).toBeTruthy();
 
     rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reparse_material')));
     expect(within(detail()).queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
@@ -647,6 +647,104 @@ describe('单份材料「用 AI 重新识别」', () => {
     expect(within(detail()).getByRole('link', { name: '去上传页替换原件' }).getAttribute('href')).toBe('#/task/T1/upload');
 
     rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reopen_upload')));
+    expect(within(detail()).queryByRole('link', { name: '去上传页替换原件' })).toBeNull();
+  });
+
+  test('校验失败和识别失败项展示「用 AI 重新识别」，拍照/扫描校验失败项按 retakeSuggested 展示重拍替换入口，重复发票/放弃项隐藏重识别', () => {
+    const snapshot = t1Snapshot('pending');
+    const first = snapshot.pendingItems[0]!;
+    const photoMaterialId = first.materialId; // m09 taxi photo
+    const pdfFolioMaterial = snapshot.materials.find((m) => m.kind === 'hotel_folio')!;
+    const lockedVatInvoice = snapshot.materials.find((m) => m.kind === 'vat_invoice' && m.mediaType === 'pdf')!;
+
+    const validationPhotoItem = {
+      ...first,
+      itemId: `validation_failure.${photoMaterialId}.dates_reversed`,
+      materialId: photoMaterialId,
+      title: '「IMG_4871.jpg」入住和离店日期颠倒',
+      why: `离店日期早于入住日期。${PHOTO_RETAKE_COPY.validationFailure}`,
+      kind: 'choice' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+      retakeSuggested: true as const,
+    };
+    const scannedPdfValidationItem = {
+      ...first,
+      itemId: `validation_failure.${pdfFolioMaterial.materialId}.nights_mismatch`,
+      materialId: pdfFolioMaterial.materialId,
+      title: `「${pdfFolioMaterial.fileName}」入住晚数与日期对不上`,
+      // Intentionally omits the character '重拍' to verify UI reads typed `retakeSuggested` instead of scraping prose.
+      why: '入住与离店晚数不一致，请核对原件。',
+      kind: 'choice' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+      retakeSuggested: true as const,
+    };
+    const parseFailedItem = {
+      ...first,
+      itemId: `parse_failed.${photoMaterialId}`,
+      materialId: photoMaterialId,
+      title: '「IMG_4871.jpg」识别失败',
+      why: '这份材料读取出错。',
+      kind: 'choice' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+    };
+    const duplicateItem = {
+      ...first,
+      itemId: `duplicate_invoice.${photoMaterialId}`,
+      materialId: photoMaterialId,
+      title: '「IMG_4871.jpg」与「另一张.jpg」是同一张发票',
+      why: '同一张发票不能报两次。',
+      kind: 'choice' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+    };
+    const lockedVatValidationItem = {
+      ...first,
+      itemId: `validation_failure.${lockedVatInvoice.materialId}.total_not_conserved`,
+      materialId: lockedVatInvoice.materialId,
+      title: `「${lockedVatInvoice.fileName}」金额核对不通过`,
+      why: '票面事实不能修改。',
+      kind: 'choice' as const,
+      fields: [],
+      choices: [{ key: 'exclude', label: '排除这份材料' }],
+    };
+
+    const adapter = createMockAdapter({ seed: 'pending', fault: null });
+    render(
+      <AppProvider store={new AppStore(adapter, { validate: true })}>
+        <PendingPage
+          snapshot={{
+            ...snapshot,
+            pendingItems: [validationPhotoItem, scannedPdfValidationItem, parseFailedItem, duplicateItem, lockedVatValidationItem],
+          }}
+        />
+      </AppProvider>,
+    );
+
+    // 1. Photographed validation_failure: shows BOTH 「用 AI 重新识别」 and 「去上传页替换原件」.
+    expect(within(detail()).getByText(PHOTO_RETAKE_COPY.validationFailure, { exact: false })).toBeTruthy();
+    expect(within(detail()).getByRole('button', { name: '用 AI 重新识别' })).toBeTruthy();
+    expect(within(detail()).getByRole('link', { name: '去上传页替换原件' }).getAttribute('href')).toBe('#/task/T1/upload');
+
+    // 2. Scanned PDF validation_failure with retakeSuggested: true (and no '重拍' prose): shows BOTH buttons!
+    fireEvent.click(itemButton('「.*」入住晚数与日期对不上'));
+    expect(within(detail()).getByRole('button', { name: '用 AI 重新识别' })).toBeTruthy();
+    expect(within(detail()).getByRole('link', { name: '去上传页替换原件' }).getAttribute('href')).toBe('#/task/T1/upload');
+
+    // 3. parse_failed on photo: shows 「用 AI 重新识别」.
+    fireEvent.click(itemButton('「IMG_4871.jpg」识别失败'));
+    expect(within(detail()).getByRole('button', { name: '用 AI 重新识别' })).toBeTruthy();
+
+    // 4. duplicate_invoice: hides 「用 AI 重新识别」 and 「去上传页替换原件」.
+    fireEvent.click(itemButton('「IMG_4871.jpg」与「另一张.jpg」是同一张发票'));
+    expect(within(detail()).queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
+    expect(within(detail()).queryByRole('link', { name: '去上传页替换原件' })).toBeNull();
+
+    // 5. Clean fact_locked PDF vat_invoice validation_failure: hides 「用 AI 重新识别」.
+    fireEvent.click(itemButton('「.*」金额核对不通过'));
+    expect(within(detail()).queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
     expect(within(detail()).queryByRole('link', { name: '去上传页替换原件' })).toBeNull();
   });
 });

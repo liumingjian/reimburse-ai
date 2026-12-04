@@ -366,6 +366,9 @@ export const PendingItemSchema = z.object({
   expenseDetails: z.array(PendingFieldSchema).optional(),
   rideTrips: z.object({ total: z.string() }).optional(),
   referenceSupplement: z.literal(true).optional(),
+  // True when a photo or scanned PDF failed recognition, missed required fields, or failed validation and retaking
+  // / replacing the original is appropriate; omitted when false so existing snapshots stay minimal.
+  retakeSuggested: z.literal(true).optional(),
   status: z.enum(['open', 'resolved']),
   answer: PendingAnswerSchema.nullable(),
 });
@@ -446,8 +449,9 @@ export const REVIEW_HIGHLIGHT_COPY = {
 } as const;
 
 export const PHOTO_RETAKE_COPY = {
-  unrecognised: '未能识别这份图片材料，模糊、反光、折叠或裁切可能导致内容无法辨认。请重拍清晰原件后在上传页替换并重新盘点，或点「用 AI 重新识别」，也可直接「手工补填」。',
-  missingRequired: '图片模糊、反光、折叠或裁切可能导致必填字段无法辨认。请对照原件补填，也可重拍清晰原件后在上传页替换并重新盘点，或点「用 AI 重新识别」。',
+  unrecognised: '画面模糊、反光、折叠或裁切可能导致内容无法辨认，请核对原件或重拍清晰原件后替换。',
+  missingRequired: '画面模糊、反光、折叠或裁切可能导致必填字段无法辨认，请对照原件补填或重拍清晰原件后替换。',
+  validationFailure: '画面模糊、反光、折叠或裁切可能导致数字无法辨认，请核对原件纠正或重拍清晰原件后替换。',
 } as const;
 
 // 统一业务序号（No.）由服务端给出，整单确认表、打印稿页序、ERP 明细行与回读表共用：

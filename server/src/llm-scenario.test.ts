@@ -320,8 +320,10 @@ describe('L2 模型兜底 public HTTP scenarios', () => {
     const folioItem = snapshot.pendingItems.find((i) => i.itemId === `validation_failure.${folio.materialId}.dates_reversed`);
 
     expect(rideItem).toMatchObject({ status: 'open' });
+    expect(rideItem?.retakeSuggested).toBeUndefined();
     expect(rideItem?.why).not.toContain('票面事实不能修改');
-    expect(folioItem).toMatchObject({ status: 'open' });
+    expect(folioItem).toMatchObject({ status: 'open', retakeSuggested: true });
+    expect(folioItem?.why).toContain(PHOTO_RETAKE_COPY.validationFailure);
     expect(folioItem?.why).not.toContain('票面事实不能修改');
     // Unconserved itinerary forms zero transport lines; reversed folio is NOT paired with m01.
     expect(snapshot.lines.filter((l) => l.category.code !== 'accommodation')).toEqual([]);
@@ -682,13 +684,17 @@ describe('layered review flags, post-confirmation invalidation, and photo retake
     });
   });
 
-  it('surfaces photo retake, AI re-parse, and 手工补填 guidance on unrecognised or incomplete photo and scanned-PDF pending items', async () => {
+  it('surfaces photo retake guidance and retakeSuggested on unrecognised, missing_required, and validation_failure photo/scanned-PDF items (omitted on clean PDFs)', async () => {
     const blurryPhotoBytes = await makePhotoPng({ r: 220, g: 220, b: 220 });
     const partialPhotoBytes = await makePhotoPng({ r: 210, g: 210, b: 210 });
     const scannedPdfBytes = await makeBlankPdf('scanned-unrecognised');
+    const scannedValidationPdfBytes = await makeBlankPdf('scanned-validation');
+    const cleanPdfBytes = await makeBlankPdf('clean-unrecognised');
     const blurryUpload: Upload = { name: '模糊小票.png', bytes: blurryPhotoBytes, type: 'image/png' };
     const partialUpload: Upload = { name: '反光水单.png', bytes: partialPhotoBytes, type: 'image/png' };
     const scannedUpload: Upload = { name: '模糊扫描件.pdf', bytes: scannedPdfBytes, type: 'application/pdf' };
+    const scannedValidationUpload: Upload = { name: '扫描日期颠倒水单.pdf', bytes: scannedValidationPdfBytes, type: 'application/pdf' };
+    const cleanUpload: Upload = { name: '普通文本说明.pdf', bytes: cleanPdfBytes, type: 'application/pdf' };
 
     const readers = routedReaders({
       [sha256(blurryPhotoBytes)]: { mediaType: 'image', pageCount: 1, observations: [], codes: [] },
@@ -703,27 +709,117 @@ describe('layered review flags, post-confirmation invalidation, and photo retake
         codes: [],
       },
       [sha256(scannedPdfBytes)]: { mediaType: 'image', scanned: true, pageCount: 1, observations: [], codes: [] },
+      [sha256(scannedValidationPdfBytes)]: {
+        mediaType: 'image',
+        scanned: true,
+        pageCount: 1,
+        observations: [
+          { id: 'p1.1', page: 1, x: 40, y: 700, width: 240, height: 24, text: '入住日期：2026-08-22', raw: '入住日期：2026-08-22', score: 0.96 },
+          { id: 'p1.2', page: 1, x: 40, y: 660, width: 240, height: 24, text: '离店日期：2026-08-09', raw: '离店日期：2026-08-09', score: 0.96 },
+          { id: 'p1.3', page: 1, x: 40, y: 620, width: 240, height: 24, text: '消费合计：3640.00', raw: '消费合计：3640.00', score: 0.96 },
+        ],
+        codes: [],
+      },
+      [sha256(cleanPdfBytes)]: linesDoc(['普通内部说明文档', '请妥善保存'], 'pdf'),
     });
 
     // L2 obeys 宁缺毋猜: refuses to guess unreadable blurry/glared fields.
     fake = await startFakeOpenAiServer(() => ({ content: { kind: 'unknown' } }));
 
     server = await scenarioServer({ parser: inlineExecutor(LAYOUTS, readers, { llm: llmFor(fake) }) });
-    const scene = await scenario(server).at('pending', { materials: [blurryUpload, partialUpload, scannedUpload] });
+    const scene = await scenario(server).at('pending', {
+      materials: [blurryUpload, partialUpload, scannedUpload, scannedValidationUpload, cleanUpload],
+    });
     const snap = scene.reached;
 
     const blurry = byFileName(snap, blurryUpload.name);
     const partial = byFileName(snap, partialUpload.name);
     const scanned = byFileName(snap, scannedUpload.name);
+    const scannedVal = byFileName(snap, scannedValidationUpload.name);
+    const clean = byFileName(snap, cleanUpload.name);
 
     const blurryItem = snap.pendingItems.find((i) => i.itemId === `unrecognised.${blurry.materialId}`);
     const partialItem = snap.pendingItems.find((i) => i.itemId === `missing_required.${partial.materialId}`);
     const scannedItem = snap.pendingItems.find((i) => i.itemId === `unrecognised.${scanned.materialId}`);
+    const scannedValItem = snap.pendingItems.find((i) => i.itemId === `validation_failure.${scannedVal.materialId}.dates_reversed`);
+    const cleanItem = snap.pendingItems.find((i) => i.itemId === `unrecognised.${clean.materialId}`);
 
-    expect(blurryItem?.why).toBe(PHOTO_RETAKE_COPY.unrecognised);
+    expect(blurryItem).toMatchObject({ why: PHOTO_RETAKE_COPY.unrecognised, retakeSuggested: true });
     expect(blurryItem?.choices).toContainEqual({ key: 'manual_fill', label: '手工补填' });
-    expect(partialItem?.why).toBe(PHOTO_RETAKE_COPY.missingRequired);
-    expect(scannedItem?.why).toBe(PHOTO_RETAKE_COPY.unrecognised);
+    expect(partialItem).toMatchObject({ why: PHOTO_RETAKE_COPY.missingRequired, retakeSuggested: true });
+    expect(scannedItem).toMatchObject({ why: PHOTO_RETAKE_COPY.unrecognised, retakeSuggested: true });
+    expect(scannedValItem).toMatchObject({ retakeSuggested: true });
+    expect(scannedValItem?.why).toContain(PHOTO_RETAKE_COPY.validationFailure);
+    expect(cleanItem?.retakeSuggested).toBeUndefined();
     expect(snap.allowedActions).toContain('reparse_material');
+  });
+
+  it('dynamically re-evaluates hotel_folio stay checks (nights_mismatch, same_day_stay) after post-edit date changes without deadlock', async () => {
+    const folioPngBytes = await makePhotoPng({ r: 228, g: 230, b: 226 });
+    const folioUpload: Upload = { name: '含天数水单照片.png', bytes: folioPngBytes, type: 'image/png' };
+    const readers = routedReaders({
+      [sha256(folioPngBytes)]: linesDoc(['某某宾馆', '2026-08-09', '2026-08-22', '13晚', '3640.00'], 'image'),
+    });
+
+    fake = await startFakeOpenAiServer(() => ({
+      content: {
+        kind: 'hotel_folio',
+        hotelName: { value: '某某宾馆', quote: '某某宾馆' },
+        checkIn: { value: '2026-08-09', quote: '2026-08-09' },
+        checkOut: { value: '2026-08-22', quote: '2026-08-22' },
+        nights: { value: '13', quote: '13晚' },
+        folioTotal: { value: '3640.00', quote: '3640.00' },
+      },
+    }));
+
+    server = await scenarioServer({ parser: inlineExecutor(LAYOUTS, readers, { llm: llmFor(fake) }) });
+    const scene = await scenario(server).at('actions', { materials: ['m01', folioUpload] });
+    const folio = byFileName(scene.reached, folioUpload.name);
+    expect(scene.reached.confirmation.status).toBe('confirmed');
+
+    // Editing checkIn into conflict with parsed nights (12 vs 13) is accepted (no deadlock) and IMMEDIATELY raises blocking nights_mismatch!
+    const conflicted = await scene.accept('answer-pending', {
+      itemId: `edit.${folio.materialId}.checkIn`,
+      answer: { value: '2026-08-10' },
+    });
+    expect(conflicted.stage).toBe('pending');
+    expect(conflicted.confirmation.status).toBe('invalidated');
+    expect(byFileName(conflicted, folioUpload.name)).toMatchObject({ status: 'pending' });
+    expect(conflicted.pendingItems).toContainEqual(
+      expect.objectContaining({
+        itemId: `validation_failure.${folio.materialId}.nights_mismatch`,
+        status: 'open',
+        title: `「${folioUpload.name}」入住晚数与日期对不上`,
+      }),
+    );
+
+    // Invalid non-integer nights is rejected cleanly.
+    expect(await scene.refused('answer-pending', { itemId: `edit.${folio.materialId}.nights`, answer: { value: 'twelve' } })).toEqual({
+      status: 400,
+      code: 'check_failed',
+    });
+
+    // Fixing nights to 12 clears nights_mismatch and restores stay pairing with updated dates.
+    const fixed = await scene.accept('answer-pending', {
+      itemId: `edit.${folio.materialId}.nights`,
+      answer: { value: '12' },
+    });
+    expect(fixed.pendingItems.find((i) => i.itemId === `validation_failure.${folio.materialId}.nights_mismatch`)).toBeUndefined();
+    expect(byFileName(fixed, folioUpload.name)).toMatchObject({ status: 'ok' });
+    expect(fixed.lines.find((l) => l.category.code === 'accommodation')).toMatchObject({
+      date: '2026-08-10',
+      endDate: '2026-08-22',
+      referenceMaterialIds: [folio.materialId],
+    });
+
+    // Editing checkOut to equal checkIn + nights=0 dynamically surfaces same_day_stay advisory; changing away clears it.
+    await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.checkOut`, answer: { value: '2026-08-10' } });
+    const sameDay = await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.nights`, answer: { value: '0' } });
+    expect(sameDay.pendingItems.filter((i) => i.status === 'open')).toEqual([]);
+    expect(byFileName(sameDay, folioUpload.name).checkText).toContain('入住与离店同日（2026-08-10）');
+
+    await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.checkOut`, answer: { value: '2026-08-12' } });
+    const twoNights = await scene.accept('answer-pending', { itemId: `edit.${folio.materialId}.nights`, answer: { value: '2' } });
+    expect(byFileName(twoNights, folioUpload.name).checkText).not.toContain('入住与离店同日');
   });
 });

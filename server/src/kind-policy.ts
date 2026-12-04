@@ -1,6 +1,7 @@
 import type { ExpenseCategory, MaterialKind, MaterialRole } from '@baox/contract';
 import { slotCents } from './money-date';
 import { CATEGORIES, itemParts, SLOTS, vatItemCategory, type Slot } from './parse/slots';
+import { checkHotelFolio, checkPaymentScreenshot, checkTaxiReceipt, checkVatInvoice } from './parse/validators';
 
 // Kind policy for material kinds (材料种类, ADR-0017): the role a kind's materials take, how a material joins expense
 // events (费用事件), its invoice identity (发票身份) and expense category (费用类别). Its slot schema (what a layout
@@ -143,16 +144,7 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
         maskedNumber: invoiceNumber ? maskNumber(invoiceNumber) : null,
       };
     },
-    check(values) {
-      const number = values['invoiceNumber'];
-      if (number && !/^\d{20}$/.test(number)) return '发票号码应为 20 位数字。';
-      const [net, tax, total] = [values['netAmount'], values['taxAmount'], values['totalAmount']];
-      const [n, t, g] = [slotCents(net), slotCents(tax), slotCents(total)];
-      if (n !== null && t !== null && g !== null && n + t !== g) {
-        return `不含税金额 ${net} 加税额 ${tax} 与价税合计 ${total} 对不上。系统不会倒算或调整任何金额，请对照原件重新填写。`;
-      }
-      return null;
-    },
+    check: checkVatInvoice,
     // Kernel invoiceIdentity (parse.mjs:319): a 全电发票 is identified by its 20-digit number.
     identity: (values) => (/^\d{20}$/.test(values['invoiceNumber'] ?? '') ? `einvoice-20:${values['invoiceNumber']}` : null),
     faceInvoiceType: (values) => values['invoiceType'] ?? null,
@@ -167,10 +159,7 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
     slots: SLOTS.hotel_folio,
     categoryLabel: () => CATEGORIES.accommodation.label,
     event: noEvent,
-    check({ checkIn, checkOut }) {
-      if (checkIn && checkOut && checkOut < checkIn) return `离店日期 ${checkOut} 不能早于入住日期 ${checkIn}。`;
-      return null;
-    },
+    check: checkHotelFolio,
   },
   dining_receipt: { kind: 'dining_receipt', label: '餐饮小票', role: 'reference', slots: SLOTS.dining_receipt, categoryLabel: () => CATEGORIES.hospitality.label, event: noEvent },
   taxi_receipt: {
@@ -198,12 +187,7 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
         city: city || null,
       };
     },
-    check(values) {
-      const { invoiceCode, invoiceNumber } = values;
-      if (invoiceCode && !/^(?:\d{10}|\d{12})$/.test(invoiceCode)) return '发票代码应为 10 或 12 位数字。';
-      if (invoiceNumber && !/^\d{8}$/.test(invoiceNumber)) return '发票号码应为 8 位数字。';
-      return null;
-    },
+    check: checkTaxiReceipt,
     // Kernel invoiceIdentity (parse.mjs:318): a pre-全电 invoice is identified by 发票代码 + 8-digit 发票号码.
     identity: ({ invoiceCode, invoiceNumber }) =>
       /^(?:\d{10}|\d{12})$/.test(invoiceCode ?? '') && /^\d{8}$/.test(invoiceNumber ?? '') ? `vat-legacy:${invoiceCode}:${invoiceNumber}` : null,
@@ -218,10 +202,6 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
     slots: SLOTS.payment_screenshot,
     categoryLabel: () => CATEGORIES.accommodation.label,
     event: noEvent,
-    check({ amount, payTime }) {
-      if (amount !== undefined && (slotCents(amount) ?? 0) <= 0) return '支付金额应大于 0。';
-      if (payTime && !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(payTime)) return '支付时间应写成 时:分 或 时:分:秒，例如 13:01:12。';
-      return null;
-    },
+    check: checkPaymentScreenshot,
   },
 };
