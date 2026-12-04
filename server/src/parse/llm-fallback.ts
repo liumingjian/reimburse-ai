@@ -58,7 +58,7 @@ function resolveTargetHandlers(payload: EscalationPayload): {
       return { anchoredKind: handler.kind, handlers: [handler] };
     }
   }
-  return { anchoredKind: null, handlers: independentClassificationHandlers() };
+  return { anchoredKind: null, handlers: independentClassificationHandlers(payload.ocrBacked) };
 }
 
 export function canAttemptL2(payload: Pick<EscalationPayload, 'l1' | 'ocrBacked' | 'codes'>): boolean {

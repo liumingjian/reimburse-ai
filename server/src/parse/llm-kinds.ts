@@ -1,14 +1,17 @@
 import type { MaterialKind } from '@baox/contract';
+import { KINDS } from '../kind-policy';
 import { cents, daysBetween, isoDate, money } from '../money-date';
 import { normalise } from './doc';
 import type { ParseOutcome, Recognised } from './dispatch';
 import type { Candidate, Finding } from './layout';
+import { einvoice, QR_SOURCE, readQr } from './layouts/einvoice';
+import { cityOfInvoiceCode } from './layouts/taxi';
 import { LLM_PROMPT_VERSION, modelSource, type LlmModality } from './llm-config';
-import { SLOTS } from './slots';
+import { SLOTS, vatItemCategory } from './slots';
 
 // Extensible L2 kind-handler registry and L3 independent deterministic judges (ADR-0044).
-// #482 registers `ride_itinerary` (and `hotel_folio` in the next slice); #483 plugs in `dining_receipt`,
-// `payment_screenshot`, `taxi_receipt`, and anchored `vat_invoice` repair here with minimal diff.
+// Registers independent handlers (`ride_itinerary`, `hotel_folio`, `dining_receipt`, OCR-only `payment_screenshot` and
+// `taxi_receipt`) plus strictly anchored OCR-only `vat_invoice` field repair.
 
 export const LLM_FALLBACK_LAYOUT = 'llm_fallback';
 
@@ -34,6 +37,9 @@ export type LlmKindHandler = {
   kind: MaterialKind;
   // True when L2 may independently classify an unrecognised document as this kind.
   allowIndependentClassification: boolean;
+  // When true, independent classification and anchored repair only run on OCR-backed materials (photos / scanned PDFs),
+  // never on clean text-layer PDFs (e.g. payment_screenshot, photographed taxi_receipt).
+  ocrOnly?: boolean;
   // True when L2 may repair a document already anchored by L1/QR as this kind.
   allowAnchoredRepair: (args: { ocrBacked: boolean; l1: ParseOutcome; codes: readonly string[] }) => boolean;
   schemaPrompt: string;
@@ -76,11 +82,16 @@ export function parseNonNegativeMoneyCents(raw: string): number | null {
   return value !== null && value >= 0 ? value : null;
 }
 
-const CLOCK_STRICT = /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
+const CLOCK_STRICT = /^(\d{1,2}):([0-5]\d)(?::([0-5]\d))?$/;
 
 export function parseClockTime(raw: string): string | null {
   const cleaned = normalise(raw);
-  return CLOCK_STRICT.test(cleaned) ? cleaned : null;
+  const match = CLOCK_STRICT.exec(cleaned);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  if (hour > 23) return null;
+  const padded = String(hour).padStart(2, '0');
+  return match[3] !== undefined ? `${padded}:${match[2]}:${match[3]}` : `${padded}:${match[2]}`;
 }
 
 // Municipal prefix helper matching `dated-itinerary.ts`: only an explicit `XX市` prefix at the start of both endpoints
@@ -360,14 +371,482 @@ const hotelFolioHandler: LlmKindHandler = {
   },
 };
 
+// ---- dining_receipt handler ----
+
+const DINING_RECEIPT_SCHEMA_PROMPT = `当材料是餐饮小票/消费小票/顾客联（dining_receipt）时，返回 JSON：
+{
+  "kind": "dining_receipt",
+  "merchantName": { "value": "商户名称", "quote": "原文" } | null,
+  "receiptDate": { "value": "YYYY-MM-DD", "quote": "原文" } | null,
+  "receiptTime": { "value": "HH:MM 或 HH:MM:SS", "quote": "原文" } | null,
+  "originalTotal": { "value": "原价合计，两位小数", "quote": "原文" } | null,
+  "discount": { "value": "优惠金额，两位小数（正数）", "quote": "原文" } | null,
+  "paidAmount": { "value": "实付/实收/应付金额，两位小数如 128.50", "quote": "原文" } | null
+}
+注意：仅当小票明确印出实付/实收/应付/合计金额时填写 paidAmount，严禁由菜品单价或原价与优惠反算实付金额；看不清的金额或日期必须填 null。`;
+
+const diningReceiptHandler: LlmKindHandler = {
+  kind: 'dining_receipt',
+  allowIndependentClassification: true,
+  allowAnchoredRepair: () => true,
+  schemaPrompt: DINING_RECEIPT_SCHEMA_PROMPT,
+
+  judge(raw, context) {
+    const candidates: Candidate[] = [];
+    const add = (key: string, value: string, quote: string) => {
+      candidates.push(modelCandidate(key, value, quote, context));
+    };
+
+    const merchant = readQuotedField(raw, 'merchantName');
+    if (merchant) add('merchantName', merchant.value, merchant.quote);
+
+    const dateQuoted = readQuotedField(raw, 'receiptDate');
+    const receiptDate = dateQuoted ? parseStrictCalendarDate(dateQuoted.value) : null;
+    if (dateQuoted && receiptDate) add('receiptDate', receiptDate, dateQuoted.quote);
+
+    const timeQuoted = readQuotedField(raw, 'receiptTime');
+    const receiptTime = timeQuoted ? parseClockTime(timeQuoted.value) : null;
+    if (timeQuoted && receiptTime) add('receiptTime', receiptTime, timeQuoted.quote);
+
+    const originalQuoted = readQuotedField(raw, 'originalTotal');
+    const originalCents = originalQuoted ? parsePositiveMoneyCents(originalQuoted.value) : null;
+    if (originalQuoted && originalCents !== null) add('originalTotal', money(originalCents), originalQuoted.quote);
+
+    const discountQuoted = readQuotedField(raw, 'discount');
+    const discountCents = discountQuoted ? parseNonNegativeMoneyCents(normalise(discountQuoted.value).replace(/^[-−]\s*/, '')) : null;
+    if (discountQuoted && discountCents !== null) add('discount', money(discountCents), discountQuoted.quote);
+
+    const paidQuoted = readQuotedField(raw, 'paidAmount');
+    const paidCents = paidQuoted ? parsePositiveMoneyCents(paidQuoted.value) : null;
+    if (paidQuoted && paidCents !== null) add('paidAmount', money(paidCents), paidQuoted.quote);
+
+    if (candidates.length === 0) return null;
+
+    return buildL2Recognised({ kind: 'dining_receipt', kindLabel: '餐饮小票', candidates, findings: [], context });
+  },
+};
+
+// ---- payment_screenshot handler ----
+
+const PAYMENT_SCREENSHOT_SCHEMA_PROMPT = `当材料是手机支付成功截图（支付宝/微信支付/银行 App 支付/付款/交易成功页，payment_screenshot）时，返回 JSON：
+{
+  "kind": "payment_screenshot",
+  "isRefund": false,
+  "status": { "value": "交易状态如 支付成功/交易成功", "quote": "原文" } | null,
+  "amount": { "value": "实付正数金额，两位小数如 178.48（忽略页面上的负号）", "quote": "原文" } | null,
+  "payDate": { "value": "YYYY-MM-DD", "quote": "原文" } | null,
+  "payTime": { "value": "HH:MM 或 HH:MM:SS", "quote": "原文" } | null,
+  "payee": { "value": "收款方/商户全称", "quote": "原文" } | null,
+  "transactionNumber": { "value": "交易单号或订单号（至少 10 位字母数字）", "quote": "原文" } | null
+}
+注意：退款截图（退款成功/已退款/退款到账/正号金额如 +178.48）、转入/收款、支付失败或待支付截图不是支付截图，必须返回 {"kind": "unknown"}；看不清的数字必须填 null。`;
+
+const REFUND_OR_NON_PAYMENT = /(?:退款|已退|退回|全额退|撤单|撤销|关闭|交易关闭|支付失败|付款失败|交易失败|待支付|待付款|转入|收款成功|收入)/;
+const POSITIVE_SIGN_AMOUNT = /(?:^|[\s:：])\+\s*[¥￥]?\d/;
+const TRANSACTION_NUMBER = /^[0-9A-Za-z]{10,}$/;
+
+function hasRefundSignal(raw: Record<string, unknown>, fields: readonly (QuotedValue | null)[]): boolean {
+  if (raw['isRefund'] === true) return true;
+  if (typeof raw['direction'] === 'string' && raw['direction'].trim().toLowerCase() !== 'payment') return true;
+  const statusRaw = raw['status'];
+  if (typeof statusRaw === 'string' && REFUND_OR_NON_PAYMENT.test(normalise(statusRaw))) return true;
+  const statusQuoted = readQuotedField(raw, 'status');
+  if (statusQuoted && (REFUND_OR_NON_PAYMENT.test(normalise(statusQuoted.value)) || REFUND_OR_NON_PAYMENT.test(normalise(statusQuoted.quote)))) {
+    return true;
+  }
+  for (const field of fields) {
+    if (!field) continue;
+    if (REFUND_OR_NON_PAYMENT.test(normalise(field.value)) || REFUND_OR_NON_PAYMENT.test(normalise(field.quote))) return true;
+  }
+  return false;
+}
+
+const paymentScreenshotHandler: LlmKindHandler = {
+  kind: 'payment_screenshot',
+  allowIndependentClassification: true,
+  ocrOnly: true,
+  allowAnchoredRepair: ({ ocrBacked }) => ocrBacked,
+  schemaPrompt: PAYMENT_SCREENSHOT_SCHEMA_PROMPT,
+
+  judge(raw, context) {
+    if (!context.ocrBacked) return null;
+
+    const amountQuoted = readQuotedField(raw, 'amount');
+    const payDateQuoted = readQuotedField(raw, 'payDate');
+    const payTimeQuoted = readQuotedField(raw, 'payTime');
+    const payeeQuoted = readQuotedField(raw, 'payee');
+    const txQuoted = readQuotedField(raw, 'transactionNumber');
+
+    // Refund / incoming / failed screenshots are never accepted as payments.
+    if (hasRefundSignal(raw, [amountQuoted, payDateQuoted, payTimeQuoted])) return null;
+    if (
+      amountQuoted &&
+      (POSITIVE_SIGN_AMOUNT.test(normalise(amountQuoted.value)) || POSITIVE_SIGN_AMOUNT.test(normalise(amountQuoted.quote)))
+    ) {
+      return null;
+    }
+
+    const candidates: Candidate[] = [];
+    const values: Record<string, string> = {};
+    const add = (key: string, value: string, quote: string) => {
+      values[key] = value;
+      candidates.push(modelCandidate(key, value, quote, context));
+    };
+
+    if (amountQuoted) {
+      const stripped = normalise(amountQuoted.value).replace(/^[-−]\s*/, '');
+      const amountCents = parsePositiveMoneyCents(stripped);
+      if (amountCents !== null) add('amount', money(amountCents), amountQuoted.quote);
+    }
+
+    const payDate = payDateQuoted ? parseStrictCalendarDate(payDateQuoted.value) : null;
+    if (payDateQuoted && payDate) add('payDate', payDate, payDateQuoted.quote);
+
+    const payTime = payTimeQuoted ? parseClockTime(payTimeQuoted.value) : null;
+    if (payTimeQuoted && payTime) add('payTime', payTime, payTimeQuoted.quote);
+
+    if (payeeQuoted) add('payee', payeeQuoted.value, payeeQuoted.quote);
+
+    if (txQuoted) {
+      const cleanedTx = normalise(txQuoted.value).replace(/\s+/g, '');
+      if (TRANSACTION_NUMBER.test(cleanedTx)) add('transactionNumber', cleanedTx, txQuoted.quote);
+    }
+
+    if (candidates.length === 0) return null;
+    if (KINDS.payment_screenshot.check?.(values)) return null;
+
+    return buildL2Recognised({ kind: 'payment_screenshot', kindLabel: '支付截图', candidates, findings: [], context });
+  },
+};
+
+// ---- taxi_receipt handler ----
+
+const TAXI_RECEIPT_SCHEMA_PROMPT = `当材料是拍照的纸质出租车车费发票（taxi_receipt）时，返回 JSON：
+{
+  "kind": "taxi_receipt",
+  "invoiceCode": { "value": "10 位或 12 位数字发票代码", "quote": "原文" } | null,
+  "invoiceNumber": { "value": "8 位数字发票号码", "quote": "原文" } | null,
+  "travelDate": { "value": "YYYY-MM-DD（票面若印 YY-MM-DD 请照实填写或补全为 20YY-MM-DD）", "quote": "原文" } | null,
+  "totalAmount": { "value": "实付正数金额，两位小数如 32.00", "quote": "原文" } | null,
+  "plate": { "value": "车号/车牌号", "quote": "原文" } | null,
+  "boardTime": { "value": "上车时间 HH:MM", "quote": "原文" } | null,
+  "alightTime": { "value": "下车时间 HH:MM", "quote": "原文" } | null,
+  "distance": { "value": "里程如 11.4 km", "quote": "原文" } | null,
+  "city": { "value": "仅当票面/票头明确印出城市名时填写，禁止凭地标或车牌猜测", "quote": "原文" } | null
+}
+注意：模糊、折痕或反光看不清的数字必须填 null（宁缺毋猜）；严禁编造发票代码或发票号码。`;
+
+const SHORT_TAXI_DATE = /^(\d{2})[-./](\d{1,2})[-./](\d{1,2})$/;
+const TAXI_DISTANCE = /^(\d+(?:\.\d+)?)\s*(?:km|公里)$/i;
+
+function parseTaxiDate(raw: string): { date: string; derived: boolean } | null {
+  const full = parseStrictCalendarDate(raw);
+  if (full) return { date: full, derived: false };
+  const cleaned = normalise(raw);
+  const short = SHORT_TAXI_DATE.exec(cleaned);
+  if (!short) return null;
+  const parsed = isoDate(2000 + Number(short[1]), Number(short[2]), Number(short[3]));
+  return parsed ? { date: parsed, derived: true } : null;
+}
+
+function validatedExplicitCity(quoted: QuotedValue | null): { value: string; quote: string } | null {
+  if (!quoted) return null;
+  const city = normalise(quoted.value);
+  if (!CITY_NAME_SHAPE.test(city) || NON_CITY_ADMIN.test(city)) return null;
+  const core = city.replace(/市$/, '');
+  if (core.length < 2) return null;
+  const quoteNorm = normalise(quoted.quote);
+  return quoteNorm.includes(core) ? { value: city, quote: quoted.quote } : null;
+}
+
+const taxiReceiptHandler: LlmKindHandler = {
+  kind: 'taxi_receipt',
+  allowIndependentClassification: true,
+  ocrOnly: true,
+  allowAnchoredRepair: ({ ocrBacked }) => ocrBacked,
+  schemaPrompt: TAXI_RECEIPT_SCHEMA_PROMPT,
+
+  judge(raw, context) {
+    if (!context.ocrBacked) return null;
+
+    const candidates: Candidate[] = [];
+    const findings: Finding[] = [];
+    const values: Record<string, string> = {};
+    const add = (key: string, value: string, quote: string, evidence: Candidate['evidence'] = 'explicit') => {
+      values[key] = value;
+      candidates.push(modelCandidate(key, value, quote, context, evidence));
+    };
+
+    const codeQuoted = readQuotedField(raw, 'invoiceCode');
+    let validCode: string | null = null;
+    if (codeQuoted) {
+      const cleaned = normalise(codeQuoted.value).replace(/\s+/g, '');
+      const checkErr = KINDS.taxi_receipt.check?.({ invoiceCode: cleaned }) ?? null;
+      if (checkErr) {
+        findings.push({ kind: 'validation', code: 'invalid_invoice_code', message: checkErr });
+      } else {
+        validCode = cleaned;
+        add('invoiceCode', cleaned, codeQuoted.quote);
+      }
+    }
+
+    const numberQuoted = readQuotedField(raw, 'invoiceNumber');
+    if (numberQuoted) {
+      const cleaned = normalise(numberQuoted.value).replace(/\s+/g, '');
+      const checkErr = KINDS.taxi_receipt.check?.({ invoiceNumber: cleaned }) ?? null;
+      if (checkErr) {
+        findings.push({ kind: 'validation', code: 'invalid_invoice_number', message: checkErr });
+      } else {
+        add('invoiceNumber', cleaned, numberQuoted.quote);
+      }
+    }
+
+    const dateQuoted = readQuotedField(raw, 'travelDate');
+    if (dateQuoted) {
+      const parsed = parseTaxiDate(dateQuoted.value);
+      if (parsed) {
+        add('travelDate', parsed.date, dateQuoted.quote, parsed.derived ? 'derived' : 'explicit');
+      } else {
+        findings.push({ kind: 'validation', code: 'invalid_date', message: `日期「${dateQuoted.value}」不是有效日期，请对照原件修正。` });
+      }
+    }
+
+    const amountQuoted = readQuotedField(raw, 'totalAmount');
+    if (amountQuoted) {
+      const amountCents = parsePositiveMoneyCents(amountQuoted.value);
+      if (amountCents !== null) {
+        add('totalAmount', money(amountCents), amountQuoted.quote);
+      } else {
+        findings.push({ kind: 'validation', code: 'invalid_amount', message: `金额「${amountQuoted.value}」不是有效的正金额，请对照原件修正。` });
+      }
+    }
+
+    const plateQuoted = readQuotedField(raw, 'plate');
+    if (plateQuoted) add('plate', normalise(plateQuoted.value).replace(/\s+/g, ''), plateQuoted.quote);
+
+    for (const key of ['boardTime', 'alightTime'] as const) {
+      const timeQuoted = readQuotedField(raw, key);
+      const time = timeQuoted ? parseClockTime(timeQuoted.value) : null;
+      if (timeQuoted && time) add(key, time, timeQuoted.quote);
+    }
+
+    const distanceQuoted = readQuotedField(raw, 'distance');
+    if (distanceQuoted) {
+      const match = TAXI_DISTANCE.exec(normalise(distanceQuoted.value));
+      if (match?.[1]) add('distance', `${match[1]} km`, distanceQuoted.quote);
+    }
+
+    const explicitCity = validatedExplicitCity(readQuotedField(raw, 'city'));
+    const codeCity = validCode ? cityOfInvoiceCode(validCode) : null;
+    if (explicitCity) {
+      add('city', explicitCity.value, explicitCity.quote, 'explicit');
+      if (codeCity && codeCity.replace(/市$/, '') !== explicitCity.value.replace(/市$/, '')) {
+        findings.push({
+          kind: 'advisory',
+          code: 'city_mismatch',
+          message: `发票代码的开票地区是${codeCity}，票头印的是${explicitCity.value}；请核对原件。`,
+        });
+      }
+    } else if (codeCity && codeQuoted) {
+      add('city', codeCity, codeQuoted.quote, 'derived');
+    }
+
+    if (candidates.length === 0 && findings.length === 0) return null;
+    // Final defense-in-depth check against KINDS.taxi_receipt.check on adopted values.
+    const finalErr = KINDS.taxi_receipt.check?.(values) ?? null;
+    if (finalErr && !findings.some((f) => f.kind === 'validation')) {
+      findings.push({ kind: 'validation', code: 'invalid_invoice_code', message: finalErr });
+    }
+
+    return buildL2Recognised({ kind: 'taxi_receipt', kindLabel: '出租车车费发票（照片）', candidates, findings, context });
+  },
+};
+
+// ---- anchored vat_invoice repair handler ----
+
+const VAT_INVOICE_REPAIR_SCHEMA_PROMPT = `当且仅当该拍照或扫描件已由规则或二维码锚定为全电发票（vat_invoice）时，修复读取缺失或读错的票面字段，返回 JSON：
+{
+  "kind": "vat_invoice",
+  "invoiceNumber": { "value": "20 位数字发票号码", "quote": "原文" } | null,
+  "issueDate": { "value": "YYYY-MM-DD", "quote": "原文" } | null,
+  "invoiceType": { "value": "专票 或 普票", "quote": "原文" } | null,
+  "buyerName": { "value": "购买方名称", "quote": "原文" } | null,
+  "buyerTaxId": { "value": "购买方纳税人识别号（15-20位字母数字）", "quote": "原文" } | null,
+  "sellerName": { "value": "销售方名称", "quote": "原文" } | null,
+  "sellerTaxId": { "value": "销售方纳税人识别号（15-20位字母数字）", "quote": "原文" } | null,
+  "itemName": { "value": "完整项目名称，含星号税收分类，如 *住宿服务*住宿费、*餐饮服务*餐费、*交通运输服务*客运服务费", "quote": "原文" } | null,
+  "netAmount": { "value": "合计行不含税金额，两位小数", "quote": "原文" } | null,
+  "taxAmount": { "value": "合计行税额，两位小数（免税/零税率写 0.00）", "quote": "原文" } | null,
+  "totalAmount": { "value": "价税合计（小写），两位小数", "quote": "原文" } | null
+}
+注意：绝对不要用价税合计、不含税金额、税额三者互相反算；模糊或遮挡看不清的字段必须填 null（宁缺毋猜）。`;
+
+const VAT_TAX_ID = /^[0-9A-Z]{15,20}$/;
+const VAT_QR_FIELD_LABELS: Readonly<Record<string, string>> = {
+  invoiceNumber: '发票号码',
+  issueDate: '开票日期',
+  totalAmount: '价税合计',
+  invoiceType: '票种',
+};
+
+function normaliseVatInvoiceType(raw: string): '专票' | '普票' | null {
+  const cleaned = normalise(raw).replace(/\s+/g, '');
+  if (cleaned === '专票' || cleaned === '增值税专用发票' || cleaned === '电子发票(增值税专用发票)') return '专票';
+  if (cleaned === '普票' || cleaned === '普通发票' || cleaned === '增值税普通发票' || cleaned === '电子发票(普通发票)') return '普票';
+  return null;
+}
+
+// Strict 全电发票 QR anchor predicate reusing `einvoice.ts`'s `readQr`: must be type 31 (专票) or 32 (普票), carry a
+// 20-digit 发票号码, and carry a valid calendar 开票日期.
+export function readValidEinvoiceQr(codes: readonly string[]): Record<string, string> | null {
+  for (const code of codes) {
+    const qr = readQr(code);
+    if (!qr) continue;
+    const number = qr['invoiceNumber'] ?? '';
+    const type = qr['invoiceType'] ?? '';
+    const date = qr['issueDate'] ?? '';
+    if (!/^\d{20}$/.test(number)) continue;
+    if (type !== '专票' && type !== '普票') continue;
+    if (!parseStrictCalendarDate(date)) continue;
+    return qr;
+  }
+  return null;
+}
+
+const vatInvoiceHandler: LlmKindHandler = {
+  kind: 'vat_invoice',
+  // NEVER independently classify an unrecognised document as vat_invoice (ADR-0044 hard safety boundary).
+  allowIndependentClassification: false,
+  ocrOnly: true,
+  allowAnchoredRepair({ ocrBacked, l1, codes }) {
+    if (!ocrBacked) return false;
+    if (l1.outcome === 'recognised' && l1.kind === 'vat_invoice') return true;
+    return readValidEinvoiceQr(codes) !== null;
+  },
+  schemaPrompt: VAT_INVOICE_REPAIR_SCHEMA_PROMPT,
+
+  judge(raw, context) {
+    if (!context.ocrBacked) return null;
+
+    const candidates: Candidate[] = [];
+    const findings: Finding[] = [];
+    const add = (key: string, value: string, quote: string) => {
+      candidates.push(modelCandidate(key, value, quote, context));
+    };
+
+    const itemQuoted = readQuotedField(raw, 'itemName');
+    if (itemQuoted) {
+      const cleanedItem = itemQuoted.value.trim().replace(/＊/g, '*');
+      // Enforce v1 item scope (`vatItemCategory(itemName) !== null`): never admit out-of-scope invoices (e.g. 办公用品).
+      if (vatItemCategory(cleanedItem) === null) return null;
+      add('itemName', cleanedItem, itemQuoted.quote);
+    }
+
+    const numberQuoted = readQuotedField(raw, 'invoiceNumber');
+    if (numberQuoted) {
+      const cleaned = normalise(numberQuoted.value).replace(/\s+/g, '');
+      const checkErr = KINDS.vat_invoice.check?.({ invoiceNumber: cleaned }) ?? null;
+      if (checkErr) {
+        findings.push({ kind: 'validation', code: 'invalid_invoice_number', message: checkErr });
+      } else {
+        add('invoiceNumber', cleaned, numberQuoted.quote);
+      }
+    }
+
+    const dateQuoted = readQuotedField(raw, 'issueDate');
+    if (dateQuoted) {
+      const parsed = parseStrictCalendarDate(dateQuoted.value);
+      if (parsed) {
+        add('issueDate', parsed, dateQuoted.quote);
+      } else {
+        findings.push({ kind: 'validation', code: 'invalid_date', message: `开票日期「${dateQuoted.value}」不是有效日期，请对照原件修正。` });
+      }
+    }
+
+    const typeQuoted = readQuotedField(raw, 'invoiceType');
+    const invoiceType = typeQuoted ? normaliseVatInvoiceType(typeQuoted.value) : null;
+    if (typeQuoted && invoiceType) add('invoiceType', invoiceType, typeQuoted.quote);
+
+    for (const key of ['buyerName', 'sellerName'] as const) {
+      const quoted = readQuotedField(raw, key);
+      if (quoted) add(key, quoted.value, quoted.quote);
+    }
+
+    for (const key of ['buyerTaxId', 'sellerTaxId'] as const) {
+      const quoted = readQuotedField(raw, key);
+      if (!quoted) continue;
+      const cleaned = normalise(quoted.value).replace(/\s+/g, '').toUpperCase();
+      if (VAT_TAX_ID.test(cleaned)) add(key, cleaned, quoted.quote);
+    }
+
+    const netQuoted = readQuotedField(raw, 'netAmount');
+    const netCents = netQuoted ? parsePositiveMoneyCents(netQuoted.value) : null;
+    if (netQuoted && netCents !== null) add('netAmount', money(netCents), netQuoted.quote);
+
+    const taxQuoted = readQuotedField(raw, 'taxAmount');
+    const taxCents = taxQuoted ? parseNonNegativeMoneyCents(taxQuoted.value) : null;
+    if (taxQuoted && taxCents !== null) add('taxAmount', money(taxCents), taxQuoted.quote);
+
+    const totalQuoted = readQuotedField(raw, 'totalAmount');
+    const totalCents = totalQuoted ? parsePositiveMoneyCents(totalQuoted.value) : null;
+    if (totalQuoted && totalCents !== null) add('totalAmount', money(totalCents), totalQuoted.quote);
+
+    if (candidates.length === 0 && findings.length === 0) return null;
+
+    // Preserve QR candidates and advisories (match / differs / unreadable) identically to `einvoice.ts`.
+    const qr = readValidEinvoiceQr(context.codes);
+    if (!qr) {
+      findings.push({ kind: 'advisory', code: 'qr_unreadable', message: '二维码无法识读，仅作提示：以票面为准' });
+    } else {
+      const face = new Map(candidates.map((c) => [c.key, c.value]));
+      const agreed: string[] = [];
+      const differed: string[] = [];
+      for (const [key, value] of Object.entries(qr)) {
+        candidates.push({ key, value, source: QR_SOURCE, parserVersion: einvoice.version, evidence: 'explicit', refs: [] });
+        const text = face.get(key);
+        if (text === undefined) continue;
+        const label = VAT_QR_FIELD_LABELS[key] ?? key;
+        if (text === value) agreed.push(label);
+        else differed.push(`${label} 票面 ${text}，二维码 ${value}`);
+      }
+      if (differed.length > 0) {
+        findings.push({ kind: 'advisory', code: 'qr_differs', message: `二维码与票面不一致，仅作提示，以票面为准：${differed.join('；')}` });
+      } else if (agreed.length > 0) {
+        findings.push({ kind: 'advisory', code: 'qr_match', message: `二维码核对一致：${agreed.join('、')}` });
+      }
+    }
+
+    // Exact-cent conservation check (net + tax === total); never back-calculate missing amounts.
+    const qrTotalCents = qr?.['totalAmount'] ? cents(qr['totalAmount']) : null;
+    const effectiveTotalCents = totalCents ?? qrTotalCents;
+    if (netCents !== null && taxCents !== null && effectiveTotalCents !== null && netCents + taxCents !== effectiveTotalCents) {
+      findings.push({
+        kind: 'validation',
+        code: 'total_not_conserved',
+        message: `不含税金额 ${money(netCents)} + 税额 ${money(taxCents)} ≠ 价税合计 ${money(effectiveTotalCents)}。`,
+      });
+    }
+
+    const effectiveType = invoiceType ?? qr?.['invoiceType'] ?? null;
+    const kindLabel = effectiveType ? `全电发票（${effectiveType}）` : '全电发票';
+    return buildL2Recognised({ kind: 'vat_invoice', kindLabel, candidates, findings, context });
+  },
+};
+
 // Registry of L2 kind handlers. #482 registers ride_itinerary and hotel_folio; #483 adds receipts and anchored vat_invoice.
 export const LLM_KIND_HANDLERS: Partial<Readonly<Record<MaterialKind, LlmKindHandler>>> = {
   ride_itinerary: rideItineraryHandler,
   hotel_folio: hotelFolioHandler,
+  dining_receipt: diningReceiptHandler,
+  payment_screenshot: paymentScreenshotHandler,
+  taxi_receipt: taxiReceiptHandler,
+  vat_invoice: vatInvoiceHandler,
 };
 
-export function independentClassificationHandlers(): LlmKindHandler[] {
-  return Object.values(LLM_KIND_HANDLERS).filter((h): h is LlmKindHandler => Boolean(h?.allowIndependentClassification));
+export function independentClassificationHandlers(ocrBacked = true): LlmKindHandler[] {
+  return Object.values(LLM_KIND_HANDLERS).filter(
+    (h): h is LlmKindHandler => Boolean(h?.allowIndependentClassification) && (!h.ocrOnly || ocrBacked),
+  );
 }
 
 export function handlerForKind(kind: string): LlmKindHandler | null {
