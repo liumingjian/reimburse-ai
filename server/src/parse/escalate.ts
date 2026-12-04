@@ -15,6 +15,7 @@ export const KEY_OCR_FIELDS: ReadonlySet<string> = new Set([
   'folioTotal',
   'totalAmount',
   'travelDate',
+  'invoiceCode',
   'invoiceNumber',
   'paidAmount',
   'amount',
