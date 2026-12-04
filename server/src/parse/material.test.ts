@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ParseDoc } from './doc';
+import { inventoryView, type ViewMaterial } from '../inventory-view';
+import type { ParseDoc, TextObservation } from './doc';
 import { parseMaterial, type ParseInput } from './material';
 import { OcrFailedError, UnreadableDocumentError, type DocReaders } from './readers';
 
@@ -72,5 +73,48 @@ describe('parseMaterial sniffs the medium from the bytes', () => {
     expect(await readersAsked(input('发票.ofd', 'application/octet-stream', ZIP_HEAD), input('发票.pdf', 'application/pdf', ZIP_HEAD), input('发票.ofd', ''))).toEqual([]);
     expect(await parseMaterial(input('发票.ofd', 'application/ofd', ZIP_HEAD), failing(new TypeError('asked')))).toEqual(unreadable);
     expect(await parseMaterial(input('bundle.zip', 'application/zip', ZIP_HEAD), failing(new TypeError('asked')))).toEqual(unreadable);
+  });
+});
+
+describe('ocrBacked propagation for photos and scanned PDFs', () => {
+  const run = (id: string, y: number, text: string): TextObservation => ({ id, page: 1, x: 40, y, width: 200, height: 14, text, raw: text });
+  const folioObs: TextObservation[] = [
+    run('p1.1', 700, '入住日期：2026-08-09'),
+    run('p1.2', 660, '离店日期：2026-08-22'),
+    run('p1.3', 620, '消费合计：3640.00'),
+  ];
+  const viewMaterial = (materialId: string, mediaType: 'pdf' | 'image'): ViewMaterial => ({
+    materialId,
+    batchId: 'b1',
+    fileName: mediaType === 'pdf' ? 'folio.pdf' : 'folio.jpg',
+    relativePath: mediaType === 'pdf' ? 'folio.pdf' : 'folio.jpg',
+    contentHash: 'h1',
+    size: 100,
+    mediaType,
+    excluded: false,
+    uploadedAt: '2026-08-22T00:00:00Z',
+    uploadSeq: 1,
+  });
+
+  it('marks recognised image and scanned-PDF documents as ocrBacked, and leaves text-layer PDFs unlocked only when ocrBacked', async () => {
+    const textPdfDoc: ParseDoc = { mediaType: 'pdf', pageCount: 1, observations: folioObs, codes: [] };
+    const scannedPdfDoc: ParseDoc = { mediaType: 'image', scanned: true, pageCount: 1, observations: folioObs, codes: [] };
+    const photoDoc: ParseDoc = { mediaType: 'image', pageCount: 1, observations: folioObs, codes: [] };
+
+    const textOutcome = await parseMaterial(input('folio.pdf', 'application/pdf', PDF_HEAD), { pdf: async () => textPdfDoc, image: async () => photoDoc });
+    const scannedOutcome = await parseMaterial(input('scan.pdf', 'application/pdf', PDF_HEAD), { pdf: async () => scannedPdfDoc, image: async () => photoDoc });
+    const photoOutcome = await parseMaterial(input('photo.jpg', 'image/jpeg', JPEG_HEAD), { pdf: async () => textPdfDoc, image: async () => photoDoc });
+
+    expect(textOutcome).toMatchObject({ outcome: 'recognised', kind: 'hotel_folio' });
+    expect('ocrBacked' in textOutcome ? textOutcome.ocrBacked : undefined).toBeUndefined();
+    expect(scannedOutcome).toMatchObject({ outcome: 'recognised', kind: 'hotel_folio', ocrBacked: true });
+    expect(photoOutcome).toMatchObject({ outcome: 'recognised', kind: 'hotel_folio', ocrBacked: true });
+
+    const textView = inventoryView([viewMaterial('m1', 'pdf')], { outcomes: new Map([['m1', textOutcome]]), startedAt: '2026-08-22T00:00:00Z', finishedAt: '2026-08-22T00:00:01Z' });
+    const scannedView = inventoryView([viewMaterial('m2', 'pdf')], { outcomes: new Map([['m2', scannedOutcome]]), startedAt: '2026-08-22T00:00:00Z', finishedAt: '2026-08-22T00:00:01Z' });
+
+    expect(textView.materials[0]?.fields.find((f) => f.key === 'checkIn')?.editClass).toBe('fact_locked');
+    expect(scannedView.materials[0]?.fields.find((f) => f.key === 'checkIn')?.editClass).toBe('fact_correctable');
+    expect(scannedView.editables.get('edit.m2.checkIn')?.editClass).toBe('fact_correctable');
   });
 });

@@ -1675,7 +1675,8 @@
         }
       ],
       "findings": [],
-      "missing": []
+      "missing": [],
+      "ocrBacked": true
     }
   },
   "m10-taxi-photo.jpg": {
@@ -1833,7 +1834,8 @@
         }
       ],
       "findings": [],
-      "missing": []
+      "missing": [],
+      "ocrBacked": true
     }
   },
   "m11-other-invoice.pdf": {
@@ -2454,7 +2456,8 @@
         }
       ],
       "findings": [],
-      "missing": []
+      "missing": [],
+      "ocrBacked": true
     }
   }
 }
