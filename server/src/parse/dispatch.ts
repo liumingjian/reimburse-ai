@@ -21,6 +21,8 @@ export type Recognised = {
   findings: Finding[];
   // Required slots of the kind that no candidate fills: `missing_required`.
   missing: string[];
+  // True when parsed from OCR observations (photo or scanned image-only PDF); face facts stay `fact_correctable`.
+  ocrBacked?: boolean;
 };
 // `clues`: the amounts and dates of a document no layout claims (`clues.ts`); outcomes stored before #341 lack them.
 export type Unrecognised = { outcome: 'unrecognised'; reason: 'no_layout' | 'unreadable_document'; clues?: Clues };
@@ -68,5 +70,6 @@ function parseWith(layout: Layout, doc: ParseDoc): Recognised {
     candidates: result.candidates,
     findings: result.findings,
     missing: SLOTS[layout.kind].filter((slot) => slot.required && !filled.has(slot.key)).map((slot) => slot.key),
+    ...(doc.mediaType === 'image' || doc.scanned ? { ocrBacked: true } : {}),
   };
 }

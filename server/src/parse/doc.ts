@@ -26,6 +26,8 @@ export type ParseDoc = {
   observations: readonly TextObservation[];
   // Decoded QR / barcode payloads in reading order; empty when nothing was decodable.
   codes: readonly string[];
+  // True when a PDF had no usable text layer and was rasterised through the image OCR pipeline.
+  scanned?: boolean;
 };
 
 export function normalise(text: string): string {

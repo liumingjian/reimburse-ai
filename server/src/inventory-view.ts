@@ -396,9 +396,9 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
   const facts = factsOf(resolved);
   const values: Values = facts.values;
   const sourceOf = new Map(Object.entries(facts.sources));
-  // A face fact from a PDF text layer or QR is locked; OCR (photos), manual values and gaps are correctable. A value
-  // a layout derives from other face facts (e.g. 离店日期 from 入住日期 + 天数) is a reading, not printed: correctable.
-  const classOf = (key: string) => (values[key] === undefined || sourceOf.get(key) === 'user' || m.mediaType === 'image' || isDerivedSource(sourceOf.get(key) ?? '') ? 'fact_correctable' : 'fact_locked');
+  // A face fact from a PDF text layer or QR is locked; OCR (photos and scanned PDFs), manual values and gaps are
+  // correctable. A value a layout derives from other face facts (e.g. 离店日期 from 入住日期 + 天数) is a reading, not printed: correctable.
+  const classOf = (key: string) => (values[key] === undefined || sourceOf.get(key) === 'user' || m.mediaType === 'image' || resolved.ocrBacked === true || isDerivedSource(sourceOf.get(key) ?? '') ? 'fact_correctable' : 'fact_locked');
   const withValue = (key: string, value: string) => spec.check?.({ ...values, [key]: value }) ?? null;
 
   // Slot edits: corrections of correctable facts become `user` values before anything is checked or derived.
