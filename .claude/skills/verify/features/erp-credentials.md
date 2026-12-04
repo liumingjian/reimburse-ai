@@ -24,7 +24,8 @@ shows only the account and the status: 还没有保存, 已保存还没有试登
 Scenario `erp-credentials`. It needs the server's key, passed through the environment:
 
 ```bash
-rexec --background --timeout 1500 'node -e "process.stdout.write(require(\"crypto\").randomBytes(32).toString(\"hex\"))" > /tmp/verify-erp.key && BAOX_ERP_CREDENTIAL_KEY_FILE=/tmp/verify-erp.key .claude/skills/verify/verify.sh run erp-credentials'
+node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))' > /tmp/verify-erp.key
+BAOX_ERP_CREDENTIAL_KEY_FILE=/tmp/verify-erp.key .claude/skills/verify/verify.sh run erp-credentials
 ```
 
 It drives save → untested (no 本地执行器) → reload → a confirmed task's review page (untested 凭据: the 去报销 card still names

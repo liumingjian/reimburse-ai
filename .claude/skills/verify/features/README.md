@@ -5,7 +5,7 @@ then use the matching feature file as the recipe. Terms are the ones in `GLOSSAR
 
 ## Baseline preconditions
 
-- Every run boots its own server through `.claude/skills/verify/verify.sh run <scenario>` on the Mac (via rexec).
+- Every run boots its own server through `.claude/skills/verify/verify.sh run <scenario>` directly on this Mac mini.
   It uses `server/dist/e2e-main.mjs`, `BAOX_PORT=0`, a fresh temp `BAOX_DATA_DIR`, `BAOX_ERP_CHROMIUM=off`, and the
   ERP double the scenario names in `export const fake`.
 - `verify.sh doctor` is green: pnpm's node 24, Google Chrome, dependencies, build.

@@ -30,14 +30,13 @@ on `full`, before a deploy, or when the maintainer asks.
 
 ### Manual QA on the Mac
 
-When the maintainer asks for QA on the Mac, launch the dev-mode instance (`qa/dev.sh` through rexec) and push each fix into it. See `qa/README.md` §1a.
+When the maintainer asks for QA on the Mac, launch the dev-mode instance (`qa/dev.sh up` directly in this checkout or worktree) and push each fix into it with `qa/dev.sh sync`. See `qa/README.md` §1a.
 
 ### Where things run
 
-- `10.250.0.222`: the server only (QA/POC, `/deploy-intranet`). It never drives ERP. Reach it from the Mac through
-  rexec; the agent server has no route to it.
+- `10.250.0.222`: the server only (QA/POC, `/deploy-intranet`). It never drives ERP. Reach it directly from this Mac mini over the LAN/VPN (`@baox/operator` connects via `root@10.250.0.222` SSH).
 - ERP is driven only by the 本地执行器 on each employee's own PC (ADR-0037).
-- The Mac mini is the test environment: tests, QA and ERP spikes, through rexec.
+- This Mac mini is the local dev and test environment: run installs, builds, tests, manual QA (`qa/dev.sh`), `/verify`, `/deploy-intranet`, and ERP spikes directly in the local checkout or worktree.
 
 ### Domain docs
 

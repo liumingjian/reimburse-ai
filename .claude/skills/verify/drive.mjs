@@ -5,7 +5,7 @@
 // `export default async (v) => {...}`, where `v` is the kit below. It throws to fail; `v.step` names what it is doing.
 import { chromium, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -71,7 +71,7 @@ async function teardown() {
   rmSync(join(out, 'server.pid'), { force: true });
 }
 
-// rexec's deadline and an operator's Ctrl-C both end here: never strand the server.
+// Process termination and an operator's Ctrl-C both end here: never strand the server.
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.once(signal, () => void teardown().finally(() => process.exit(128 + (signal === 'SIGTERM' ? 15 : 2))));
 }
@@ -167,7 +167,6 @@ try {
   await teardown();
   if (verdict !== 'PASS') console.log(`--- server.log (tail) ---\n${serverTail()}`);
   transcript(`${verdict} ${name}`);
-  publish();
 }
 process.exitCode = verdict === 'PASS' ? 0 : 1;
 
@@ -177,18 +176,4 @@ function serverTail(lines = 80) {
   } catch {
     return '(no server.log)';
   }
-}
-
-// rexec exports only UTF-8 text, and refuses the whole set when one file looks like it carries a credential. Snapshots
-// hold step tokens and digests, so only the transcript and the server log's tail go back; snapshots and screenshots
-// stay in `out` on the Mac.
-function publish() {
-  const artifacts = process.env['REXEC_ARTIFACTS'];
-  if (!artifacts) return;
-  const into = join(artifacts, 'verify', basename(out));
-  mkdirSync(into, { recursive: true });
-  copyFileSync(join(out, 'transcript.txt'), join(into, 'transcript.txt'));
-  writeFileSync(join(into, 'server-tail.txt'), `${serverTail(200)}\n`);
-  const kept = readdirSync(out).filter((file) => /\.(png|json)$/.test(file)).map((file) => join(out, file));
-  writeFileSync(join(into, 'kept-on-mac.txt'), `${kept.join('\n')}\n`);
 }

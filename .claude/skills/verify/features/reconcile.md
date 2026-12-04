@@ -19,7 +19,7 @@ is ever replayed.
 
 Preconditions: `export const fake = 'uncertain_save'`; `v.signIn()` then `v.confirmedTask()`.
 
-- **Run it.** `rexec --background --timeout 1500 '.claude/skills/verify/verify.sh run reconcile-uncertain'`.
+- **Run it.** `.claude/skills/verify/verify.sh run reconcile-uncertain`.
 - **Reach 对账.** Click 去报销 on `/review`, then poll until `stage === 'reconcile'`.
 - **Offered.** Open `/#/task/<id>/reconcile`. `getByRole('alert')` contains 写入结果不确定,
   `getByTestId('erp-text')` reads 保存未完成：报销系统没有返回处理结果。, and the buttons of

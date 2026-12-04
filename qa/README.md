@@ -61,8 +61,8 @@ this instance; say so first.
   same data directory. A changed `package.json` or lockfile makes `sync` reinstall and restart the whole instance.
 - The instance runs from its own copy of the tree (`~/.baox-qa-dev/src`). `qa/dev.sh sync` copies only files whose bytes
   changed, so watchers restart only affected code.
-- Logs: `~/.baox-qa-dev/server.log`, `~/.baox-qa-dev/web.log`; `qa/dev.sh status` says what runs. The instance is not a
-  rexec job, so `rexec --cancel` cannot stop it; `qa/dev.sh down` does, and `up` replaces whichever instance is running.
+- Logs: `~/.baox-qa-dev/server.log`, `~/.baox-qa-dev/web.log`; `qa/dev.sh status` says what runs. The instance runs
+  detached in its own process group, so use `qa/dev.sh down` to stop it (`up` replaces whichever instance is running).
 - Server env passes through at `up`, e.g. `BAOX_ERP_STOP_BEFORE_IMPORT=1 qa/dev.sh up`. Overrides are listed at the top of `qa/dev.sh`.
 
 The project-book section enters explicit numbers and names offline, including `P-2307` and `P-3312`, and checks duplicate and unsafe-number feedback. No ERP session or catalog fixture is needed to reach project assignment and whole-list confirmation. The administrator section uses a separate `QA-PUBLIC` number so it does not silently convert a member's personal entry.

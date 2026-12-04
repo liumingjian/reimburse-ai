@@ -6,7 +6,7 @@ description: Drive the baox reimbursement app (本地报销应用) the way an em
 # verify
 
 Proves app behaviour by driving the real built server in headless Chrome, one throwaway instance per run. Everything
-runs on the Mac through the `rexec` skill (this server is too small to build or browse), from the repo or worktree root.
+runs directly on this Mac mini, from the repo or worktree root.
 
 ## What it drives, and what it cannot
 
@@ -23,18 +23,16 @@ runs on the Mac through the `rexec` skill (this server is too small to build or 
 ## Launch
 
 ```bash
-rexec --background --timeout 1500 '.claude/skills/verify/verify.sh run drafted'   # installs, builds, boots, drives, tears down
-rexec --background --timeout 1800 '.claude/skills/verify/verify.sh run drafted && .claude/skills/verify/verify.sh run reconcile-uncertain --no-build'
-rexec --background --timeout 1500 '.claude/skills/verify/verify.sh run drafted --fake catalog_mismatch'   # override the fake
+.claude/skills/verify/verify.sh run drafted   # installs, builds, boots, drives, tears down
+.claude/skills/verify/verify.sh run drafted && .claude/skills/verify/verify.sh run reconcile-uncertain --no-build
+.claude/skills/verify/verify.sh run drafted --fake catalog_mismatch   # override the fake
 ```
 
-- `run` installs and builds first: `pnpm install --frozen-lockfile`, then
-  `BAOX_BUILD_E2E=1 pnpm --filter @baox/server --filter @baox/web build`. Together they take about 5 minutes on an idle
-  Mac. The build log goes to `~/.baox-verify/last-build.log`.
-- Every rexec job gets a fresh workspace with no `node_modules` and no build. So `--no-build` only helps for a second
-  scenario chained in the same rexec command, as above.
-- rexec does not sync `.npmrc`, so pnpm would run the Mac's Node 22. `build` and `run` write it back when it is
-  missing; `doctor` is read-only and reports Node 22 in that case.
+- `run` installs and builds first: `pnpm install --frozen-lockfile --prefer-offline`, then
+  `BAOX_BUILD_E2E=1 pnpm --filter @baox/server --filter @baox/web build`. Together they take several minutes on an idle
+  Mac (faster when `node_modules` is already warm). The build log goes to `~/.baox-verify/last-build.log`.
+- `--no-build` reuses the existing `server/dist/e2e-main.mjs` and `web/dist` in this checkout or worktree (useful when
+  running several scenarios against the same build).
 - `drive.mjs` spawns the server on `BAOX_PORT=0` with a fresh `mkdtemp` data directory and `BAOX_HOME` pointed at
   nothing. It is ready when the server prints `listening on http://...`; the URL comes from that line.
 - **Isolation:** port 0 and a temp data directory mean runs never share state.
@@ -42,13 +40,12 @@ rexec --background --timeout 1500 '.claude/skills/verify/verify.sh run drafted -
     first has built.
   - Scenarios are the files in `scenarios/`, named without `.mjs`.
 
-Submit with `--background` for anything that builds, then `rexec wait JOB` (see the user's long-rexec-jobs memory: say
-how long it takes and don't block on it).
+Run long builds in the background when needed and wait for completion rather than polling.
 
 ## Doctor
 
 ```bash
-rexec --timeout 120 '.claude/skills/verify/verify.sh doctor'
+.claude/skills/verify/verify.sh doctor
 ```
 
 Read-only. It checks four things: node 24 and pnpm, Google Chrome installed (`channel: 'chrome'`, as in
@@ -96,20 +93,10 @@ Each run writes `~/.baox-verify/<UTC-stamp>-<scenario>/` on the Mac:
 - `NN-<label>.png` and `failure.png`: screenshots;
 - `server.log`: the server's own output.
 
-The exit status is 0 for PASS and 1 for FAIL.
+The exit status is 0 for PASS and 1 for FAIL. On FAIL, stdout also ends with the last 80 lines of `server.log`.
 
-rexec exports only text, and it refuses the whole set when one file looks like it holds a credential. Snapshots carry
-step tokens and digests, so `drive.mjs` publishes only three files to `$REXEC_ARTIFACTS/verify/<run>/`:
-`transcript.txt`, `server-tail.txt` (the last 200 lines) and `kept-on-mac.txt` (the paths of the PNGs and snapshots).
-On FAIL the stdout also ends with the server log's last 80 lines. Collect the files with:
-
-```bash
-rexec artifacts JOB --into "$CLAUDE_JOB_DIR/tmp/verify"
-```
-
-The PNGs and snapshots stay on the Mac. Read a snapshot with
-`rexec --no-sync 'cat ~/.baox-verify/<run>/snapshot-<label>.json | head -c 4000'`, and name the PNG paths when
-reporting so the maintainer can open them there.
+Read `transcript.txt`, `snapshot-*.json`, and `server.log` directly from `~/.baox-verify/<run>/` on this Mac mini, and
+cite the PNG paths when reporting so the maintainer can open them locally.
 
 **Proof standards:**
 
@@ -124,13 +111,13 @@ reporting so the maintainer can open them there.
 
 ## Cleanup
 
-`drive.mjs` tears down what it started, on PASS, FAIL, SIGTERM (rexec's deadline) and SIGINT. It kills its own server
+`drive.mjs` tears down what it started, on PASS, FAIL, SIGTERM and SIGINT. It kills its own server
 child and removes the temp data directory. The evidence directory is never removed.
 
 If a run was killed hard (`kill -9`, the Mac rebooted), a `server.pid` stays in its evidence directory:
 
 ```bash
-rexec '.claude/skills/verify/verify.sh clean'   # stops only pids from server.pid whose command is e2e-main.mjs
+.claude/skills/verify/verify.sh clean   # stops only pids from server.pid whose command is e2e-main.mjs
 ```
 
 Never kill by process name: the maintainer's `qa/dev.sh` instance and e2e runs use node and Chrome too.
