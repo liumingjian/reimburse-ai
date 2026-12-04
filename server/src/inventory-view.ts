@@ -6,7 +6,7 @@ import { factsOf, isDerivedSource } from './parse/facts';
 import { pairHotelStays } from './hotel-stay';
 import { deriveDiningEvidence, diningProblem } from './dining-evidence';
 import { KINDS, type EventDraft } from './kind-policy';
-import { daysBetween } from './money-date';
+import { daysBetween, slotCents } from './money-date';
 import { CATEGORIES, fieldLabel, slotOf, type Slot, type SlotFormat } from './parse/slots';
 import { chosen, EXCLUDE, givenUpOf, settle, type AnswerCheck, type Answerable, type StoredAnswers } from './pending/answers';
 import { missingReference } from './pending/missing-reference';
@@ -478,6 +478,26 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
         (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user' || sourceOf.get('nights') === 'user') &&
         Boolean(checkIn && checkOut && nights !== undefined && /^\d+$/.test(nights) && daysBetween(checkIn, checkOut) === Number(nights))
       );
+    }
+    if (code === 'total_not_conserved') {
+      const [n, t, g] = [slotCents(values['netAmount']), slotCents(values['taxAmount']), slotCents(values['totalAmount'])];
+      return (
+        (sourceOf.get('netAmount') === 'user' || sourceOf.get('taxAmount') === 'user' || sourceOf.get('totalAmount') === 'user') &&
+        n !== null && t !== null && g !== null && n + t === g
+      );
+    }
+    if (code === 'invalid_date') {
+      const dateKey = resolved.kind === 'vat_invoice' ? 'issueDate' : 'travelDate';
+      return sourceOf.get(dateKey) === 'user' && Boolean(values[dateKey]);
+    }
+    if (code === 'invalid_invoice_code') {
+      return sourceOf.get('invoiceCode') === 'user' && Boolean(values['invoiceCode']) && (spec.check?.(values) ?? null) === null;
+    }
+    if (code === 'invalid_invoice_number') {
+      return sourceOf.get('invoiceNumber') === 'user' && Boolean(values['invoiceNumber']) && (spec.check?.(values) ?? null) === null;
+    }
+    if (code === 'invalid_amount') {
+      return sourceOf.get('totalAmount') === 'user' && (slotCents(values['totalAmount']) ?? 0) > 0;
     }
     return false;
   };
