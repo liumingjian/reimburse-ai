@@ -73,15 +73,36 @@ function buildSystemPrompt(handlers: readonly LlmKindHandler[], anchoredKind: Ma
   return [SHARED_RULES_PROMPT, scopeLine, ...handlers.map((h) => h.schemaPrompt)].join('\n\n');
 }
 
-export async function runL2Fallback(payload: EscalationPayload, config: LlmConfig): Promise<ParseOutcome> {
+export type L2ExecutionOptions = {
+  signal?: AbortSignal;
+};
+
+export type L2ExecutionResult = {
+  outcome: ParseOutcome;
+  // True when the configured model endpoint returned a valid JSON decision (safe to cache).
+  // False when skipped, unconfigured, timed out, rate-limited, HTTP erroring, or returning malformed JSON.
+  completed: boolean;
+  modelId: string | null;
+  failureReason?: string;
+};
+
+export async function executeL2Fallback(
+  payload: EscalationPayload,
+  config: LlmConfig,
+  options: L2ExecutionOptions = {},
+): Promise<L2ExecutionResult> {
   const { anchoredKind, handlers } = resolveTargetHandlers(payload);
-  if (handlers.length === 0) return payload.l1;
+  if (handlers.length === 0) return { outcome: payload.l1, completed: false, modelId: null, failureReason: 'not_applicable' };
 
   const model = modelIdFor(config, payload.modality);
-  if (!model) return payload.l1;
+  if (!model) return { outcome: payload.l1, completed: false, modelId: null, failureReason: 'unconfigured' };
 
-  if (payload.modality === 'text' && !payload.text?.trim()) return payload.l1;
-  if (payload.modality === 'vision' && (!payload.images || payload.images.length === 0)) return payload.l1;
+  if (payload.modality === 'text' && !payload.text?.trim()) {
+    return { outcome: payload.l1, completed: false, modelId: model, failureReason: 'empty_text' };
+  }
+  if (payload.modality === 'vision' && (!payload.images || payload.images.length === 0)) {
+    return { outcome: payload.l1, completed: false, modelId: model, failureReason: 'empty_images' };
+  }
 
   const systemPrompt = buildSystemPrompt(handlers, anchoredKind);
   const userText =
@@ -89,26 +110,30 @@ export async function runL2Fallback(payload: EscalationPayload, config: LlmConfi
       ? `以下是单份材料的原文内容，请按要求提取 JSON：\n\n${payload.text}`
       : '请直接阅读所附单份材料图片，按要求提取 JSON。模糊或看不清的字段留空（null），不要猜测。';
 
-  const response = await requestChatJson(config, {
-    model,
-    systemPrompt,
-    userText,
-    ...(payload.modality === 'vision' ? { images: payload.images } : {}),
-  });
-  if (!response.ok) return payload.l1;
+  const response = await requestChatJson(
+    config,
+    {
+      model,
+      systemPrompt,
+      userText,
+      ...(payload.modality === 'vision' ? { images: payload.images } : {}),
+    },
+    options.signal,
+  );
+  if (!response.ok) return { outcome: payload.l1, completed: false, modelId: model, failureReason: response.reason };
 
   const raw = response.data;
   const returnedKind = typeof raw['kind'] === 'string' ? raw['kind'].trim() : '';
 
   // Hard safety boundary: unconditionally refuse unanchored vat_invoice / rail_ticket classification.
   if (anchoredKind === null && FORBIDDEN_UNANCHORED_KINDS.has(returnedKind)) {
-    return payload.l1;
+    return { outcome: payload.l1, completed: true, modelId: model };
   }
-  if (!returnedKind || returnedKind === 'unknown') return payload.l1;
-  if (anchoredKind !== null && returnedKind !== anchoredKind) return payload.l1;
+  if (!returnedKind || returnedKind === 'unknown') return { outcome: payload.l1, completed: true, modelId: model };
+  if (anchoredKind !== null && returnedKind !== anchoredKind) return { outcome: payload.l1, completed: true, modelId: model };
 
   const handler = handlers.find((h) => h.kind === returnedKind);
-  if (!handler) return payload.l1;
+  if (!handler) return { outcome: payload.l1, completed: true, modelId: model };
 
   const judged = handler.judge(raw, {
     modality: payload.modality,
@@ -119,5 +144,9 @@ export async function runL2Fallback(payload: EscalationPayload, config: LlmConfi
     codes: payload.codes,
   });
 
-  return judged ?? payload.l1;
+  return { outcome: judged ?? payload.l1, completed: true, modelId: model };
+}
+
+export async function runL2Fallback(payload: EscalationPayload, config: LlmConfig, options: L2ExecutionOptions = {}): Promise<ParseOutcome> {
+  return (await executeL2Fallback(payload, config, options)).outcome;
 }

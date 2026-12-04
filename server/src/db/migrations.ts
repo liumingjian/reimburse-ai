@@ -898,4 +898,39 @@ export const MIGRATIONS: Record<string, Migration> = {
       .addColumn('revision', 'integer', c => c.notNull()).execute();
     await appendOnly(db, 'material_restoration');
   } },
+  '0031_llm_cache_and_reparse': { async up(db) {
+    await db.schema
+      .createTable('llm_parse_cache')
+      .addColumn('blob_sha256', 'text', (c) => c.notNull())
+      .addColumn('prompt_version', 'text', (c) => c.notNull())
+      .addColumn('model_id', 'text', (c) => c.notNull())
+      .addColumn('modality', 'text', (c) => c.notNull().check(sql`modality IN ('text', 'vision')`))
+      .addColumn('outcome', 'text', (c) => c.notNull())
+      .addColumn('created_at', 'text', (c) => c.notNull())
+      .addPrimaryKeyConstraint('llm_parse_cache_pk', ['blob_sha256', 'prompt_version', 'model_id'])
+      .execute();
+
+    // Rebuild parse_result dropping UNIQUE(run_id, material_id) so manual 「用 AI 重新识别」 can append a newer
+    // revision row while preserving the append-only audit trail.
+    await db.schema
+      .createTable('parse_result_history')
+      .addColumn('result_id', 'text', (c) => c.primaryKey())
+      .addColumn('task_id', 'text', (c) => c.notNull().references('task.task_id'))
+      .addColumn('account_id', 'text', (c) => c.notNull().references('account.account_id'))
+      .addColumn('run_id', 'text', (c) => c.notNull().references('inventory_run.run_id'))
+      .addColumn('material_id', 'text', (c) => c.notNull().references('material.material_id'))
+      .addColumn('outcome', 'text', (c) => c.notNull().check(sql`outcome IN ('recognised', 'unrecognised', 'ambiguous', 'failed')`))
+      .addColumn('kind', 'text')
+      .addColumn('layout', 'text')
+      .addColumn('parser_version', 'text')
+      .addColumn('detail', 'text', (c) => c.notNull())
+      .addColumn('revision', 'integer', (c) => c.notNull())
+      .addColumn('created_at', 'text', (c) => c.notNull())
+      .execute();
+    await sql`INSERT INTO parse_result_history SELECT * FROM parse_result`.execute(db);
+    await db.schema.dropTable('parse_result').execute();
+    await db.schema.alterTable('parse_result_history').renameTo('parse_result').execute();
+    await db.schema.createIndex('parse_result_run_material_rev').on('parse_result').columns(['run_id', 'material_id', 'revision']).execute();
+    await appendOnly(db, 'parse_result');
+  } },
 };

@@ -38,6 +38,7 @@ export function allowedActionsOf(snapshot: TaskSnapshot): TaskAction[] {
   // A cross-task duplicate invoice stops the whole batch: no step, the way out is excluding that material.
   if (stage === 'inventory' && step.kind === 'none' && snapshot.blockers.length > 0) for (const action of CHANGES) allowed.add(action);
   if (!running && erp.status === 'idle' && snapshot.inventory.status === 'done' && snapshot.blockers.length === 0 && snapshot.confirmation.status !== 'confirmed') allowed.add('change_dining_evidence');
+  if (!running && erp.status === 'idle' && snapshot.inventory.status === 'done' && snapshot.confirmation.status !== 'confirmed') allowed.add('reparse_material');
   if (!running) {
     allowed.add('print');
     if (snapshot.confirmation.status === 'confirmed') allowed.add('summary');
