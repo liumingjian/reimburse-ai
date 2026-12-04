@@ -1,7 +1,16 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { App } from '../App';
-import { ERP_ACTION_ERRORS, EXCLUDE_MATERIAL_ERRORS, STALE_STEP_NOTICE, CATALOG_PREPARATION_COPY, PROJECT_CHANGED_NOTICE, REVIEW_INVALIDATED_NOTICE } from '@baox/contract';
+import {
+  CATALOG_PREPARATION_COPY,
+  ERP_ACTION_ERRORS,
+  EXCLUDE_MATERIAL_ERRORS,
+  PENDING_ANSWER_ERRORS,
+  PROJECT_CHANGED_NOTICE,
+  REVIEW_HIGHLIGHT_COPY,
+  REVIEW_INVALIDATED_NOTICE,
+  STALE_STEP_NOTICE,
+} from '@baox/contract';
 import type { SeedStage } from '../mock/options';
 import { AppProvider } from '../adapter/context';
 import { AppStore } from '../adapter/store';
@@ -385,5 +394,117 @@ describe('整单明细确认', () => {
     const after = await adapter.getSnapshot('T1');
     expect(after.confirmation.status).toBe('confirmed');
     expect(after.step.stepToken).not.toBe(before.step.stepToken);
+  });
+
+  test('拍照/AI 识别的未守恒字段：非阻塞高亮、表内无常开输入框；点击后左右并排对照原件并就地提交 fact_correctable 修改', async () => {
+    const base = t1Snapshot('review');
+    const flaggedLines = base.lines.map((line) => {
+      if (line.no === 9) {
+        return {
+          ...line,
+          reviewFields: [
+            { lineField: 'date' as const, materialId: 'm02', fieldKey: 'checkIn', label: '入住日期', format: 'date' as const, reason: 'ai_fallback' as const },
+            { lineField: 'endDate' as const, materialId: 'm02', fieldKey: 'checkOut', label: '离店日期', format: 'date' as const, reason: 'ai_fallback' as const },
+          ],
+        };
+      }
+      if (line.no === 1) {
+        return {
+          ...line,
+          reviewFields: [
+            { lineField: 'origin' as const, materialId: 'm04', fieldKey: 'segments[0].origin', label: '第 1 段起点', format: 'text' as const, reason: 'photo_ocr' as const },
+          ],
+        };
+      }
+      return line;
+    });
+    const snapshot = withAllowedActions({
+      ...base,
+      materials: base.materials.map((m) => (m.materialId === 'm02' ? { ...m, mediaType: 'image' as const, previewUrl: 'fixtures/m09-taxi-photo.jpg' } : m)),
+      lines: flaggedLines,
+    });
+    const adapter = createMockAdapter({ seed: null, fault: null });
+    const answerSpy = vi.spyOn(adapter, 'answerPendingItem').mockResolvedValue({ ok: true, snapshot });
+    const store = new AppStore(adapter, { validate: false });
+    render(
+      <AppProvider store={store}>
+        <ReviewPage snapshot={snapshot} />
+      </AppProvider>,
+    );
+
+    // Table invariants remain intact: exact 14 headers, no always-open textbox, no filenames, no blocking dialog.
+    expect(within(table()).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(HEADERS);
+    expect(within(table()).queryByRole('textbox')).toBeNull();
+    expect(table().textContent ?? '').not.toMatch(/\.pdf|\.jpg|\.png|参考材料/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((checkbox() as HTMLButtonElement).disabled).toBe(false);
+
+    // Non-blocking banner & highlighted cell carry the exact copy free of forbidden words.
+    expect(screen.getByText(REVIEW_HIGHLIGHT_COPY.summary(3))).toBeTruthy();
+    const row9 = screen.getByTestId('confirm-row-9');
+    const checkInBtn = within(row9).getByRole('button', { name: new RegExp(`起始日期：2026-08-09，${REVIEW_HIGHLIGHT_COPY.badge}`) });
+    expect(checkInBtn.textContent).toBe('2026-08-09');
+
+    // Clicking the highlighted cell opens the side-by-side original comparison and inline editor.
+    fireEvent.click(checkInBtn);
+    const panel = screen.getByRole('region', { name: '原件核对与修改' });
+    expect(within(panel).getByTestId('doc-viewer')).toBeTruthy();
+    expect(within(panel).getByText(REVIEW_HIGHLIGHT_COPY.badge)).toBeTruthy();
+    const input = within(panel).getByLabelText('入住日期') as HTMLInputElement;
+    expect(input.value).toBe('2026-08-09');
+
+    // Invalid date format stops locally without calling adapter.
+    fireEvent.change(input, { target: { value: '2026-02-30' } });
+    fireEvent.click(within(panel).getByRole('button', { name: '保存修改' }));
+    expect(within(panel).getByText(PENDING_ANSWER_ERRORS.date)).toBeTruthy();
+    expect(answerSpy).not.toHaveBeenCalled();
+
+    // Valid edit submits `edit.<materialId>.<fieldKey>` with `{ value }` and current stepToken.
+    fireEvent.change(input, { target: { value: '2026-08-10' } });
+    fireEvent.click(within(panel).getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(answerSpy).toHaveBeenCalledWith('T1', 'edit.m02.checkIn', { value: '2026-08-10' }, snapshot.step.stepToken));
+  });
+
+  test('确认后仍可修改高亮字段并提示确认与打印稿将作废；报销填报开始后禁用修改', () => {
+    const base = t1Snapshot('actions');
+    const withFlag = (overrides: Partial<typeof base>, allowedActions: typeof base.allowedActions) => ({
+      ...base,
+      ...overrides,
+      allowedActions,
+      lines: base.lines.map((line) =>
+        line.no === 9
+          ? {
+              ...line,
+              reviewFields: [
+                { lineField: 'date' as const, materialId: 'm02', fieldKey: 'checkIn', label: '入住日期', format: 'date' as const, reason: 'ai_fallback' as const },
+              ],
+            }
+          : line,
+      ),
+    });
+
+    const adapter = createMockAdapter({ seed: null, fault: null });
+    const store = new AppStore(adapter, { validate: false });
+    const confirmedSnap = withFlag({}, [...base.allowedActions, 'answer_pending']);
+    const rendered = render(
+      <AppProvider store={store}>
+        <ReviewPage snapshot={confirmedSnap} />
+      </AppProvider>,
+    );
+
+    fireEvent.click(within(screen.getByTestId('confirm-row-9')).getByRole('button', { name: /起始日期：2026-08-09/ }));
+    const panel = screen.getByRole('region', { name: '原件核对与修改' });
+    expect(within(panel).getByText(REVIEW_HIGHLIGHT_COPY.postConfirmEditNote)).toBeTruthy();
+    expect((within(panel).getByRole('button', { name: '保存修改' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Once ERP write started, editing is disabled.
+    const erpSnap = withFlag({ erp: { ...base.erp, status: 'running' } }, base.allowedActions.filter((a) => a !== 'answer_pending'));
+    rendered.rerender(
+      <AppProvider store={store}>
+        <ReviewPage snapshot={erpSnap} />
+      </AppProvider>,
+    );
+    expect((within(screen.getByRole('region', { name: '原件核对与修改' })).getByLabelText('入住日期') as HTMLInputElement).disabled).toBe(true);
+    expect((within(screen.getByRole('region', { name: '原件核对与修改' })).getByRole('button', { name: '保存修改' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

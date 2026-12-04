@@ -15,8 +15,19 @@ export type AssignFact = { kind: 'assign'; revision: number; lineIds: readonly s
 export type SubmitFact = { kind: 'submit'; revision: number; purpose: string; selection: Readonly<Record<string, PinnedProject>>; linesDigest: string; catalogHash: string; submittedAt: string };
 export type AssignmentFact = AssignFact | SubmitFact;
 
-// Kernel linesDigest: what a project choice is made for. Excluding, re-allocating or replacing a voucher changes it.
+// Project-assignment scope fingerprint: what a project choice is made over (the exact set of candidate lines, their
+// vouchers, and their gross amounts, independent of category sort order). Excluding, re-allocating, or replacing a
+// voucher changes it and returns the task to project assignment; inline fact_correctable edits to dates, cities, or
+// routes on 整单明细确认 keep the standing assignment so confirmation invalidates with DETAIL_CHANGED_NOTICE instead.
 export function linesDigest(lines: readonly Line[]): string {
+  const shape = [...lines]
+    .sort((a, b) => (a.lineId < b.lineId ? -1 : a.lineId > b.lineId ? 1 : 0))
+    .map((line) => [line.lineId, line.voucherMaterialId, line.grossAmount].join('|'));
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 32);
+}
+
+// Legacy pre-#486 digest formula kept only so existing stored `project_submission` rows continue to match after upgrade.
+function legacyLinesDigest(lines: readonly Line[]): string {
   const shape = lines.map((line) => [line.lineId, line.voucherMaterialId, line.date, line.endDate ?? '', line.city ?? '', line.grossAmount].join('|'));
   return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 32);
 }
@@ -61,8 +72,9 @@ export function assignmentOf(lines: readonly Line[], facts: readonly AssignmentF
     for (const lineId of fact.lineIds) if (!(fact.onlyUnassigned && working.has(lineId))) working.set(lineId, fact.project);
   }
   const digest = linesDigest(lines);
+  const legacyDigest = legacyLinesDigest(lines);
   const last = [...ordered].reverse().find((fact): fact is SubmitFact => fact.kind === 'submit') ?? null;
-  const submitted = last && last.linesDigest === digest ? last : null;
+  const submitted = last && (last.linesDigest === digest || last.linesDigest === legacyDigest) ? last : null;
   const optionKey = (project: PinnedProject) => `${project.source}:${project.number}`;
   const selectable = new Set(options.map(optionKey));
   const dropped = new Map<string, PinnedProject>();

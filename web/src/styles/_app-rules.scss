@@ -901,6 +901,66 @@ $gutter: $spacing-06;
   td.app-same-above .app-item-code {
     color: $text-helper;
   }
+
+  // Non-blocking highlight for unverified photo or AI fields (#486).
+  td.app-review-flagged {
+    background: var(--cds-notification-background-warning);
+    box-shadow: inset 0 -2px 0 $support-warning;
+
+    &.is-selected {
+      box-shadow: inset 0 0 0 2px $border-interactive;
+    }
+  }
+}
+
+.app-review-cell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: $spacing-02;
+  max-inline-size: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $focus;
+    outline-offset: 2px;
+  }
+}
+
+.app-review-flag-icon {
+  flex: none;
+  fill: $support-warning;
+}
+
+.app-review-verify {
+  padding: $spacing-05;
+  background: $layer-01;
+  border: 1px solid $border-subtle-01;
+}
+
+.app-review-verify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-04;
+  margin-block-end: $spacing-05;
+}
+
+.app-review-verify-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $spacing-03;
 }
 
 .app-item-code {

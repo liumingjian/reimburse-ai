@@ -31,8 +31,8 @@ export type ConfirmationDigest = { digest: string; detail: string; project: stri
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
 
 export function confirmationDigest(input: ConfirmationInput): ConfirmationDigest {
-  // Project fields ride on the lines, but they belong to the project half.
-  const lines = input.lines.map(({ projectCode: _code, projectName: _name, ...line }) => line);
+  // Project fields ride on the lines, but they belong to the project half; visual review flags are UI guidance only.
+  const lines = input.lines.map(({ projectCode: _code, projectName: _name, reviewFields: _review, ...line }) => line);
   const detail = sha({ lines, rules: contentHash(input.rules), homeCity: input.homeCity });
   const selection = input.lines.map((line) => {
     const pin = input.selection[line.lineId] ?? null;

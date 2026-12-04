@@ -417,6 +417,39 @@ export const DUPLICATE_BLOCKER_COPY = {
 
 // ---- 候选明细（统一业务序号） ----
 
+// Layered review flags (ADR-0044 / #486): fields sourced from photo OCR, scanned PDFs, or L2 fallback (`model:*`)
+// that lack independent cross-voucher conservation (such as hotel stay dates and ride routes/cities) and have not yet
+// been corrected by the employee. Totals verified across vouchers are never listed here.
+export const LINE_REVIEW_FIELDS = ['date', 'endDate', 'city', 'origin', 'destination'] as const;
+export const LineReviewFieldKeySchema = z.enum(LINE_REVIEW_FIELDS);
+export type LineReviewFieldKey = z.infer<typeof LineReviewFieldKeySchema>;
+
+export const REVIEW_FIELD_REASONS = ['photo_ocr', 'ai_fallback'] as const;
+export const ReviewFieldReasonSchema = z.enum(REVIEW_FIELD_REASONS);
+export type ReviewFieldReason = z.infer<typeof ReviewFieldReasonSchema>;
+
+export const LineReviewFieldSchema = z.object({
+  lineField: LineReviewFieldKeySchema,
+  materialId: IdSchema,
+  fieldKey: z.string().min(1),
+  label: z.string().min(1),
+  format: z.enum(['text', 'date', 'money']),
+  reason: ReviewFieldReasonSchema,
+});
+export type LineReviewField = z.infer<typeof LineReviewFieldSchema>;
+
+// Non-blocking review highlight copy and photo retake guidance (#486). Kept free of internal terms (`copy.test.ts`).
+export const REVIEW_HIGHLIGHT_COPY = {
+  badge: '拍照/AI 识别，请核对原件',
+  summary: (count: number) => `有 ${count} 处字段来自拍照/AI 识别，请核对原件；点击标黄格子可对照原件查看或修改。`,
+  postConfirmEditNote: '修改后将使当前整单明细确认与已生成的打印稿作废，需重新确认。',
+} as const;
+
+export const PHOTO_RETAKE_COPY = {
+  unrecognised: '未能识别这份图片材料，模糊、反光、折叠或裁切可能导致内容无法辨认。请重拍清晰原件后在上传页替换并重新盘点，或点「用 AI 重新识别」，也可直接「手工补填」。',
+  missingRequired: '图片模糊、反光、折叠或裁切可能导致必填字段无法辨认。请对照原件补填，也可重拍清晰原件后在上传页替换并重新盘点，或点「用 AI 重新识别」。',
+} as const;
+
 // 统一业务序号（No.）由服务端给出，整单确认表、打印稿页序、ERP 明细行与回读表共用：
 // 跟随内核确认表的费用分类排序（next.mjs preparationConfirmationTable）：本地市内交通 → 外地市内交通 → 长途交通 → 住宿；
 // 同一分类内保持内核的事件顺序（先按主要报销凭证，再按行程段）。页面只按 lines[] 的顺序渲染，从不自己排序或编号。
@@ -454,6 +487,8 @@ export const LineSchema = z.object({
   grossAmount: AmountSchema,
   netAmount: AmountSchema,
   taxAmount: AmountSchema,
+  // Non-blocking visual review flags for unverified photo / L2 fields (#486).
+  reviewFields: z.array(LineReviewFieldSchema).default([]),
 });
 export type Line = z.infer<typeof LineSchema>;
 
