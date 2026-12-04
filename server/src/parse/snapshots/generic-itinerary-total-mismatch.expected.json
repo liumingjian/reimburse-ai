@@ -1,0 +1,12 @@
+{
+  "about": "#479: generic 行程单 refuses the whole leg block when per-leg amounts differ from the declared total by one cent.",
+  "outcome": "recognised",
+  "layout": "ride_itinerary/generic",
+  "facts": {
+    "segmentCount": "2",
+    "itineraryTotal": "75.51"
+  },
+  "findings": [
+    "segment_total_mismatch"
+  ]
+}

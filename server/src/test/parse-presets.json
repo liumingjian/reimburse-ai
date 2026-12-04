@@ -1148,16 +1148,175 @@
   "m06-caocao-itinerary.pdf": {
     "sha256": "27d823555ed0243e348077601156d31266de345b773aaa03670ab97492b24566",
     "outcome": {
-      "outcome": "unrecognised",
-      "reason": "no_layout",
-      "clues": {
-        "amounts": [
-          "38.40"
-        ],
-        "dates": [
-          "2026-08-11"
-        ]
-      }
+      "outcome": "recognised",
+      "kind": "ride_itinerary",
+      "layout": "generic",
+      "parserVersion": "1",
+      "kindLabel": "网约车行程单",
+      "candidates": [
+        {
+          "key": "applyDate",
+          "value": "2026-08-11",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.3"
+              ],
+              "text": "申请日期：2026-08-11"
+            }
+          ]
+        },
+        {
+          "key": "segmentCount",
+          "value": "1",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.5"
+              ],
+              "text": "共计1单行程，合计38.40元"
+            }
+          ]
+        },
+        {
+          "key": "itineraryTotal",
+          "value": "38.40",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.5"
+              ],
+              "text": "共计1单行程，合计38.40元"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].date",
+          "value": "2026-08-11",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.15"
+              ],
+              "text": "2026-08-11 14:05"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].time",
+          "value": "14:05",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.15"
+              ],
+              "text": "2026-08-11 14:05"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].carType",
+          "value": "舒适型",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.14"
+              ],
+              "text": "舒适型"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].origin",
+          "value": "浦东机场",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.17"
+              ],
+              "text": "浦东机场"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].destination",
+          "value": "张江",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.18"
+              ],
+              "text": "张江"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].city",
+          "value": "上海市",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.16"
+              ],
+              "text": "上海市"
+            }
+          ]
+        },
+        {
+          "key": "segments[0].amount",
+          "value": "38.40",
+          "source": "rule:ride_itinerary/generic",
+          "parserVersion": "1",
+          "evidence": "explicit",
+          "refs": [
+            {
+              "page": 1,
+              "observationIds": [
+                "p1.19"
+              ],
+              "text": "38.40"
+            }
+          ]
+        }
+      ],
+      "findings": [],
+      "missing": []
     }
   },
   "m07-rail-0809.pdf": {
