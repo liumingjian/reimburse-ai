@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { PDFDocument, StandardFonts } from '@cantoo/pdf-lib';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DETAIL_CHANGED_NOTICE, PHOTO_RETAKE_COPY } from '@baox/contract';
 import type { ApprovedPreview, FillPlan, ResultEvent } from '@baox/erp-executor/protocol';
 import { TEST_ERP_ACCOUNT } from './erp/testing/fake-executor';
 import type { ParseDoc, TextObservation } from './parse/doc';
@@ -458,5 +459,271 @@ describe('L2 模型兜底 public HTTP scenarios', () => {
     } finally {
       await realServer.close();
     }
+  });
+});
+
+describe('layered review flags, post-confirmation invalidation, and photo retake guidance (#486)', () => {
+  it('flags unverified photo OCR and model:* line fields without flagging verified totals or clean L1 PDFs, and clears each flag once user-edited', async () => {
+    const ridePdfBytes = await makeBlankPdf('review-flags-ride');
+    const folioPngBytes = await makePhotoPng({ r: 238, g: 238, b: 235 });
+    const taxiPngBytes = await makePhotoPng({ r: 234, g: 234, b: 230 });
+    const rideUpload: Upload = { name: '长尾行程单.pdf', bytes: ridePdfBytes, type: 'application/pdf' };
+    const folioUpload: Upload = { name: '酒店水单照片.png', bytes: folioPngBytes, type: 'image/png' };
+    const taxiUpload: Upload = { name: '出租车票照片.png', bytes: taxiPngBytes, type: 'image/png' };
+
+    const readers = routedReaders({
+      [sha256(ridePdfBytes)]: linesDoc(
+        [
+          '小众出行乘车清单',
+          '共2段行程 总额 69.19 元',
+          '1 | 2026-06-15 08:30 | 上海市 | 虹桥枢纽 -> 漕河泾 | 39.19',
+          '2 | 2026-06-15 18:10 | 上海市 | 漕河泾 -> 静安寺 | 30.00',
+        ],
+        'pdf',
+      ),
+      [sha256(folioPngBytes)]: linesDoc(['某某商务宾馆', '到达 2026-08-09', '离开 2026-08-22', '合计 3640.00'], 'image'),
+      [sha256(taxiPngBytes)]: {
+        mediaType: 'image',
+        pageCount: 1,
+        observations: [
+          { id: 'p1.1', page: 1, x: 40, y: 700, width: 220, height: 24, text: '上海出租汽车发票', raw: '上海出租汽车发票', score: 0.99 },
+          { id: 'p1.2', page: 1, x: 40, y: 660, width: 100, height: 24, text: '发票代码', raw: '发票代码', score: 0.99 },
+          { id: 'p1.3', page: 1, x: 200, y: 660, width: 160, height: 24, text: '131002325021', raw: '131002325021', score: 0.99 },
+          { id: 'p1.4', page: 1, x: 40, y: 620, width: 100, height: 24, text: '发票号码', raw: '发票号码', score: 0.99 },
+          { id: 'p1.5', page: 1, x: 200, y: 620, width: 120, height: 24, text: '04213377', raw: '04213377', score: 0.99 },
+          { id: 'p1.6', page: 1, x: 40, y: 580, width: 100, height: 24, text: '日期', raw: '日期', score: 0.99 },
+          { id: 'p1.7', page: 1, x: 200, y: 580, width: 140, height: 24, text: '2026-08-15', raw: '2026-08-15', score: 0.99 },
+          { id: 'p1.8', page: 1, x: 40, y: 540, width: 100, height: 24, text: '金额', raw: '金额', score: 0.99 },
+          { id: 'p1.9', page: 1, x: 200, y: 540, width: 120, height: 24, text: '¥32.00', raw: '¥32.00', score: 0.99 },
+        ],
+        codes: [],
+      },
+    });
+
+    fake = await startFakeOpenAiServer((req) => {
+      if (req.model === 'fake-text-model') {
+        return {
+          content: {
+            kind: 'ride_itinerary',
+            carrierLabel: { value: '小众出行', quote: '小众出行乘车清单' },
+            segmentCount: { value: '2', quote: '共2段行程' },
+            itineraryTotal: { value: '69.19', quote: '总额 69.19 元' },
+            segments: [
+              { index: 1, date: { value: '2026-06-15', quote: '2026-06-15' }, city: { value: '上海市', quote: '上海市' }, origin: { value: '虹桥枢纽', quote: '虹桥枢纽' }, destination: { value: '漕河泾', quote: '漕河泾' }, amount: { value: '39.19', quote: '39.19' } },
+              { index: 2, date: { value: '2026-06-15', quote: '2026-06-15' }, city: { value: '上海市', quote: '上海市' }, origin: { value: '漕河泾', quote: '漕河泾' }, destination: { value: '静安寺', quote: '静安寺' }, amount: { value: '30.00', quote: '30.00' } },
+            ],
+          },
+        };
+      }
+      return {
+        content: {
+          kind: 'hotel_folio',
+          hotelName: { value: '某某商务宾馆', quote: '某某商务宾馆' },
+          checkIn: { value: '2026-08-09', quote: '到达 2026-08-09' },
+          checkOut: { value: '2026-08-22', quote: '离开 2026-08-22' },
+          folioTotal: { value: '3640.00', quote: '合计 3640.00' },
+        },
+      };
+    });
+
+    server = await scenarioServer({ parser: inlineExecutor(LAYOUTS, readers, { llm: llmFor(fake) }) });
+    const scene = await scenario(server).at('project', {
+      materials: ['m01', folioUpload, 'm03', rideUpload, 'm07', taxiUpload],
+      stayTrio: 'answered',
+    });
+
+    const snap = scene.reached;
+    const folio = byFileName(snap, folioUpload.name);
+    const itinerary = byFileName(snap, rideUpload.name);
+    const taxi = byFileName(snap, taxiUpload.name);
+    const rail = byFileName(snap, sample('m07').name);
+
+    const railLine = snap.lines.find((l) => l.voucherMaterialId === rail.materialId)!;
+    const stayLine = snap.lines.find((l) => l.category.code === 'accommodation')!;
+    const rideLines = snap.lines.filter((l) => l.referenceMaterialIds.includes(itinerary.materialId));
+    const taxiLine = snap.lines.find((l) => l.voucherMaterialId === taxi.materialId)!;
+
+    // Clean deterministic L1 PDF (rail ticket) has zero review flags.
+    expect(railLine.reviewFields).toEqual([]);
+
+    // L2 photographed hotel folio flags check-in & check-out dates only (NOT cross-voucher verified total).
+    expect(stayLine.reviewFields).toEqual([
+      { lineField: 'date', materialId: folio.materialId, fieldKey: 'checkIn', label: '入住日期', format: 'date', reason: 'ai_fallback' },
+      { lineField: 'endDate', materialId: folio.materialId, fieldKey: 'checkOut', label: '离店日期', format: 'date', reason: 'ai_fallback' },
+    ]);
+
+    // L2 PDF ride itinerary flags date, city, origin, destination per segment (NOT conserved amounts).
+    expect(rideLines).toHaveLength(2);
+    expect(rideLines[0]!.reviewFields).toEqual([
+      { lineField: 'date', materialId: itinerary.materialId, fieldKey: 'segments[0].date', label: '第 1 段日期', format: 'date', reason: 'ai_fallback' },
+      { lineField: 'city', materialId: itinerary.materialId, fieldKey: 'segments[0].city', label: '第 1 段城市', format: 'text', reason: 'ai_fallback' },
+      { lineField: 'origin', materialId: itinerary.materialId, fieldKey: 'segments[0].origin', label: '第 1 段起点', format: 'text', reason: 'ai_fallback' },
+      { lineField: 'destination', materialId: itinerary.materialId, fieldKey: 'segments[0].destination', label: '第 1 段终点', format: 'text', reason: 'ai_fallback' },
+    ]);
+    expect(rideLines[1]!.reviewFields.map((f) => f.fieldKey)).toEqual([
+      'segments[1].date',
+      'segments[1].city',
+      'segments[1].origin',
+      'segments[1].destination',
+    ]);
+
+    // L1 photo OCR taxi receipt flags travelDate and city with reason `photo_ocr`.
+    expect(taxiLine.reviewFields).toEqual([
+      { lineField: 'date', materialId: taxi.materialId, fieldKey: 'travelDate', label: '日期', format: 'date', reason: 'photo_ocr' },
+      { lineField: 'city', materialId: taxi.materialId, fieldKey: 'city', label: '城市', format: 'text', reason: 'photo_ocr' },
+    ]);
+
+    // Editing a highlighted field clears ONLY that field's flag.
+    const edited = await scene.accept('answer-pending', {
+      itemId: `edit.${folio.materialId}.checkIn`,
+      answer: { value: '2026-08-10' },
+    });
+    const stayAfter = edited.lines.find((l) => l.category.code === 'accommodation')!;
+    expect(stayAfter.date).toBe('2026-08-10');
+    expect(stayAfter.reviewFields).toEqual([
+      { lineField: 'endDate', materialId: folio.materialId, fieldKey: 'checkOut', label: '离店日期', format: 'date', reason: 'ai_fallback' },
+    ]);
+  });
+
+  it('invalidates confirmation with DETAIL_CHANGED_NOTICE and stales 打印稿 when editing highlighted stay dates or ride city after 整单明细确认', async () => {
+    const ridePdfBytes = await makeBlankPdf('post-confirm-ride');
+    const folioPngBytes = await makePhotoPng({ r: 235, g: 235, b: 232 });
+    const rideUpload: Upload = { name: '长尾行程单.pdf', bytes: ridePdfBytes, type: 'application/pdf' };
+    const folioUpload: Upload = { name: '酒店水单照片.png', bytes: folioPngBytes, type: 'image/png' };
+
+    const readers = routedReaders({
+      [sha256(ridePdfBytes)]: linesDoc(
+        ['小众出行清单', '共1段 合计 69.19 元', '1 | 2026-06-15 | 上海市 | 虹桥枢纽 -> 漕河泾 | 69.19'],
+        'pdf',
+      ),
+      [sha256(folioPngBytes)]: linesDoc(['某某商务宾馆', '到达 2026-08-09', '离开 2026-08-22', '合计 3640.00'], 'image'),
+    });
+
+    fake = await startFakeOpenAiServer((req) => {
+      if (req.model === 'fake-text-model') {
+        return {
+          content: {
+            kind: 'ride_itinerary',
+            carrierLabel: { value: '小众出行', quote: '小众出行清单' },
+            segmentCount: { value: '1', quote: '共1段' },
+            itineraryTotal: { value: '69.19', quote: '合计 69.19 元' },
+            segments: [
+              { index: 1, date: { value: '2026-06-15', quote: '2026-06-15' }, city: { value: '上海市', quote: '上海市' }, origin: { value: '虹桥枢纽', quote: '虹桥枢纽' }, destination: { value: '漕河泾', quote: '漕河泾' }, amount: { value: '69.19', quote: '69.19' } },
+            ],
+          },
+        };
+      }
+      return {
+        content: {
+          kind: 'hotel_folio',
+          hotelName: { value: '某某商务宾馆', quote: '某某商务宾馆' },
+          checkIn: { value: '2026-08-09', quote: '到达 2026-08-09' },
+          checkOut: { value: '2026-08-22', quote: '离开 2026-08-22' },
+          folioTotal: { value: '3640.00', quote: '合计 3640.00' },
+        },
+      };
+    });
+
+    server = await scenarioServer({ parser: inlineExecutor(LAYOUTS, readers, { llm: llmFor(fake) }) });
+    const scene = await scenario(server).at('actions', {
+      materials: ['m01', folioUpload, 'm03', rideUpload],
+      homeCity: '杭州',
+    });
+    const folio = byFileName(scene.reached, folioUpload.name);
+    const itinerary = byFileName(scene.reached, rideUpload.name);
+
+    // Generate 打印稿 while confirmed.
+    const printed = await scene.accept('generate-print-sheet');
+    expect(printed.confirmation.status).toBe('confirmed');
+    expect(printed.printSheet.status).toBe('generated');
+
+    // Invalid date edit (checkOut < checkIn) is rejected without invalidating confirmation or print sheet.
+    expect(await scene.refused('answer-pending', { itemId: `edit.${folio.materialId}.checkOut`, answer: { value: '2026-08-01' } })).toEqual({
+      status: 400,
+      code: 'check_failed',
+    });
+    expect((await scene.snapshot()).confirmation.status).toBe('confirmed');
+    expect((await scene.snapshot()).printSheet.status).toBe('generated');
+
+    // Editing hotel checkIn AFTER confirmation stays on review, invalidates confirmation with DETAIL_CHANGED_NOTICE, and stales 打印稿.
+    const editedStay = await scene.accept('answer-pending', {
+      itemId: `edit.${folio.materialId}.checkIn`,
+      answer: { value: '2026-08-10' },
+    });
+    expect(editedStay.stage).toBe('review');
+    expect(editedStay.step.kind).toBe('confirm_review');
+    expect(editedStay.confirmation).toMatchObject({ status: 'invalidated', notice: DETAIL_CHANGED_NOTICE });
+    expect(editedStay.printSheet.status).toBe('stale');
+    expect(editedStay.lines.find((l) => l.category.code === 'accommodation')).toMatchObject({ date: '2026-08-10', endDate: '2026-08-22', projectCode: 'P-2307' });
+
+    // Re-confirm and regenerate 打印稿, then edit ride city (changing category local vs remote) -> stays on review, invalidates again!
+    const reconfirmed = await scene.accept('confirm-review', { digest: editedStay.confirmation.digest });
+    expect(reconfirmed.confirmation.status).toBe('confirmed');
+    const reprinted = await scene.accept('generate-print-sheet');
+    expect(reprinted.printSheet.status).toBe('generated');
+
+    const editedCity = await scene.accept('answer-pending', {
+      itemId: `edit.${itinerary.materialId}.segments[0].city`,
+      answer: { value: '杭州市' },
+    });
+    expect(editedCity.stage).toBe('review');
+    expect(editedCity.confirmation).toMatchObject({ status: 'invalidated', notice: DETAIL_CHANGED_NOTICE });
+    expect(editedCity.printSheet.status).toBe('stale');
+    const rideLine = editedCity.lines.find((l) => l.referenceMaterialIds.includes(itinerary.materialId))!;
+    expect(rideLine).toMatchObject({ city: '杭州市', category: { code: 'local_city_transport' }, projectCode: 'P-2307' });
+
+    // Re-confirm and complete ERP write -> edits afterwards are refused.
+    await scene.accept('confirm-review', { digest: editedCity.confirmation.digest });
+    const done = await scene.run('start-erp-write');
+    expect(done.stage).toBe('done');
+    expect(await scene.refused('answer-pending', { itemId: `edit.${folio.materialId}.checkOut`, answer: { value: '2026-08-21' } })).toEqual({
+      status: 400,
+      code: 'task_closed',
+    });
+  });
+
+  it('surfaces photo retake, AI re-parse, and 手工补填 guidance on unrecognised or incomplete photo and scanned-PDF pending items', async () => {
+    const blurryPhotoBytes = await makePhotoPng({ r: 220, g: 220, b: 220 });
+    const partialPhotoBytes = await makePhotoPng({ r: 210, g: 210, b: 210 });
+    const scannedPdfBytes = await makeBlankPdf('scanned-unrecognised');
+    const blurryUpload: Upload = { name: '模糊小票.png', bytes: blurryPhotoBytes, type: 'image/png' };
+    const partialUpload: Upload = { name: '反光水单.png', bytes: partialPhotoBytes, type: 'image/png' };
+    const scannedUpload: Upload = { name: '模糊扫描件.pdf', bytes: scannedPdfBytes, type: 'application/pdf' };
+
+    const readers = routedReaders({
+      [sha256(blurryPhotoBytes)]: { mediaType: 'image', pageCount: 1, observations: [], codes: [] },
+      [sha256(partialPhotoBytes)]: {
+        mediaType: 'image',
+        pageCount: 1,
+        observations: [
+          { id: 'p1.1', page: 1, x: 40, y: 700, width: 220, height: 24, text: '上海出租汽车发票', raw: '上海出租汽车发票', score: 0.96 },
+          { id: 'p1.2', page: 1, x: 40, y: 660, width: 100, height: 24, text: '发票代码', raw: '发票代码', score: 0.96 },
+          { id: 'p1.3', page: 1, x: 200, y: 660, width: 160, height: 24, text: '131002325021', raw: '131002325021', score: 0.96 },
+        ],
+        codes: [],
+      },
+      [sha256(scannedPdfBytes)]: { mediaType: 'image', scanned: true, pageCount: 1, observations: [], codes: [] },
+    });
+
+    // L2 obeys 宁缺毋猜: refuses to guess unreadable blurry/glared fields.
+    fake = await startFakeOpenAiServer(() => ({ content: { kind: 'unknown' } }));
+
+    server = await scenarioServer({ parser: inlineExecutor(LAYOUTS, readers, { llm: llmFor(fake) }) });
+    const scene = await scenario(server).at('pending', { materials: [blurryUpload, partialUpload, scannedUpload] });
+    const snap = scene.reached;
+
+    const blurry = byFileName(snap, blurryUpload.name);
+    const partial = byFileName(snap, partialUpload.name);
+    const scanned = byFileName(snap, scannedUpload.name);
+
+    const blurryItem = snap.pendingItems.find((i) => i.itemId === `unrecognised.${blurry.materialId}`);
+    const partialItem = snap.pendingItems.find((i) => i.itemId === `missing_required.${partial.materialId}`);
+    const scannedItem = snap.pendingItems.find((i) => i.itemId === `unrecognised.${scanned.materialId}`);
+
+    expect(blurryItem?.why).toBe(PHOTO_RETAKE_COPY.unrecognised);
+    expect(blurryItem?.choices).toContainEqual({ key: 'manual_fill', label: '手工补填' });
+    expect(partialItem?.why).toBe(PHOTO_RETAKE_COPY.missingRequired);
+    expect(scannedItem?.why).toBe(PHOTO_RETAKE_COPY.unrecognised);
+    expect(snap.allowedActions).toContain('reparse_material');
   });
 });

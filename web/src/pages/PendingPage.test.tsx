@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { App } from '../App';
-import { ALLOCATION_ERRORS, PAYMENT_SCREENSHOT_ERRORS, PENDING_ANSWER_ERRORS, STALE_STEP_NOTICE, STAY_TRIO_COPY } from '@baox/contract';
+import { ALLOCATION_ERRORS, PAYMENT_SCREENSHOT_ERRORS, PENDING_ANSWER_ERRORS, PHOTO_RETAKE_COPY, STALE_STEP_NOTICE, STAY_TRIO_COPY } from '@baox/contract';
 import { ALLOCATION_GIVE_UP_NOTE, GIVEN_UP_TITLE, givenUpNote } from '../mock/fixtures/inventory';
 import { t1Snapshot } from '../mock/fixtures/tasks';
 import { createMockAdapter } from '../mock/mock-adapter';
@@ -615,5 +615,38 @@ describe('单份材料「用 AI 重新识别」', () => {
 
     rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reparse_material')));
     expect(within(detail()).queryByRole('button', { name: '用 AI 重新识别' })).toBeNull();
+  });
+
+  test('照片未识别或缺字段时展示重拍替换提示、去上传页替换原件入口、用 AI 重新识别和手工补填', () => {
+    const snapshot = t1Snapshot('pending');
+    const first = snapshot.pendingItems[0]!;
+    const photoItem = {
+      ...first,
+      itemId: `unrecognised.${first.materialId}`,
+      title: '认不出「IMG_4871.jpg」',
+      why: PHOTO_RETAKE_COPY.unrecognised,
+      kind: 'choice' as const,
+      fields: [],
+      choices: [
+        { key: 'exclude', label: '排除这份材料' },
+        { key: 'reference', label: '作为参考材料' },
+        { key: 'manual_fill', label: '手工补填' },
+      ],
+      manualKinds: [{ kind: 'hotel_folio' as const, label: '酒店结账单', fields: [{ key: 'folioTotal', label: '消费合计', placeholder: '', required: true, format: 'money' as const }] }],
+    };
+    const adapter = createMockAdapter({ seed: 'pending', fault: null });
+    const wrapper = (allowedActions: typeof snapshot.allowedActions) => (
+      <AppProvider store={new AppStore(adapter, { validate: true })}>
+        <PendingPage snapshot={{ ...snapshot, pendingItems: [photoItem], allowedActions }} />
+      </AppProvider>
+    );
+    const rendered = render(wrapper(snapshot.allowedActions));
+    expect(within(detail()).getByText(PHOTO_RETAKE_COPY.unrecognised)).toBeTruthy();
+    expect(within(detail()).getByRole('button', { name: '用 AI 重新识别' })).toBeTruthy();
+    expect(within(detail()).getByRole('button', { name: '手工补填' })).toBeTruthy();
+    expect(within(detail()).getByRole('link', { name: '去上传页替换原件' }).getAttribute('href')).toBe('#/task/T1/upload');
+
+    rendered.rerender(wrapper(snapshot.allowedActions.filter((action) => action !== 'reopen_upload')));
+    expect(within(detail()).queryByRole('link', { name: '去上传页替换原件' })).toBeNull();
   });
 });

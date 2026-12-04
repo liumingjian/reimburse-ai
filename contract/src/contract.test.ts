@@ -4,7 +4,19 @@ import { CREATE_TASK_ERRORS, CreateTaskInputSchema, PENDING_ANSWER_ERRORS, isRea
 import { STAGE_DEFAULT_PAGE, pageAllowed, stageReached, type TaskStage } from './stage';
 import { UrlSchema } from './primitives';
 import { CHANNEL_ERRORS, PAIRING_ERRORS, PAIRING_STATUS_LABELS, executorVersionRefusal } from './channel';
-import { CANDIDATE_SOURCE_PATTERN, CONFIRMATION_NO_COLUMN, CONFIRMATION_TABLE_COLUMNS, ERP_SAVED_OUTCOME_NOTICE, ERP_STEPS, FieldCandidateSchema, isModelSource } from './snapshot';
+import {
+  CANDIDATE_SOURCE_PATTERN,
+  CONFIRMATION_NO_COLUMN,
+  CONFIRMATION_TABLE_COLUMNS,
+  ERP_SAVED_OUTCOME_NOTICE,
+  ERP_STEPS,
+  FieldCandidateSchema,
+  LineReviewFieldSchema,
+  LineSchema,
+  PHOTO_RETAKE_COPY,
+  REVIEW_HIGHLIGHT_COPY,
+  isModelSource,
+} from './snapshot';
 import { KERNEL_PHASES } from './stage';
 
 describe('整单确认表', () => {
@@ -180,5 +192,60 @@ describe('字段候选来源（CANDIDATE_SOURCE_PATTERN / isModelSource）', () 
     expect(isModelSource('user')).toBe(false);
     expect(isModelSource('model:text/')).toBe(false);
     expect(isModelSource('model:audio/foo')).toBe(false);
+  });
+});
+
+describe('分层复核高亮与重拍提示契约 (#486)', () => {
+  const baseLine = {
+    lineId: 'line.m1',
+    no: 1,
+    voucherMaterialId: 'm1',
+    invoiceLabel: '发票1',
+    eventId: 'event.m1',
+    date: '2026-08-09',
+    endDate: '2026-08-22',
+    category: { code: 'accommodation', label: '住宿' },
+    description: '住宿费',
+    city: '上海',
+    origin: null,
+    destination: null,
+    route: null,
+    maskedNumber: '2631************7734',
+    projectCode: 'P-2307',
+    projectName: '华东客户交付',
+    expenseItemCode: 'FY020102',
+    expenseItemName: '住宿费',
+    invoiceType: '增值税发票',
+    invoiceTypeSource: 'face_type_to_erp_enum',
+    referenceMaterialIds: ['m2'],
+    grossAmount: '3640.00',
+    netAmount: '3433.96',
+    taxAmount: '206.04',
+  };
+
+  test('LineSchema.reviewFields 默认为空数组并校验分层复核字段形状', () => {
+    expect(LineSchema.parse(baseLine).reviewFields).toEqual([]);
+    const flag = {
+      lineField: 'date' as const,
+      materialId: 'm2',
+      fieldKey: 'checkIn',
+      label: '入住日期',
+      format: 'date' as const,
+      reason: 'ai_fallback' as const,
+    };
+    expect(LineReviewFieldSchema.parse(flag)).toEqual(flag);
+    expect(LineSchema.parse({ ...baseLine, reviewFields: [flag] }).reviewFields).toEqual([flag]);
+    expect(LineReviewFieldSchema.safeParse({ ...flag, lineField: 'grossAmount' }).success).toBe(false);
+    expect(LineReviewFieldSchema.safeParse({ ...flag, reason: 'ocr' }).success).toBe(false);
+  });
+
+  test('复核高亮与拍照重拍提示文案不含禁用词', () => {
+    expect(REVIEW_HIGHLIGHT_COPY.badge).toBe('拍照/AI 识别，请核对原件');
+    for (const text of [REVIEW_HIGHLIGHT_COPY.badge, REVIEW_HIGHLIGHT_COPY.summary(2), PHOTO_RETAKE_COPY.unrecognised, PHOTO_RETAKE_COPY.missingRequired]) {
+      expect(text).not.toMatch(/模型|OCR|解析器|置信度|ERP|候选|[–—]/);
+    }
+    expect(PHOTO_RETAKE_COPY.unrecognised).toContain('用 AI 重新识别');
+    expect(PHOTO_RETAKE_COPY.unrecognised).toContain('手工补填');
+    expect(PHOTO_RETAKE_COPY.missingRequired).toContain('用 AI 重新识别');
   });
 });

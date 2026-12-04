@@ -1,4 +1,4 @@
-import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, fieldAnswer, isAllocationAnswer, isModelSource, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind } from '@baox/contract';
+import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, PHOTO_RETAKE_COPY, fieldAnswer, isAllocationAnswer, isModelSource, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type LineReviewField, type LineReviewFieldKey, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind, type ReviewFieldReason } from '@baox/contract';
 import { erpInvoiceTypeOf, ERP_INVOICE_TYPES, type ResolvedErpInvoiceType } from '@baox/erp-executor/invoice-type';
 import type { ParseOutcome, Recognised } from './parse/dispatch';
 import { planTransport, type PlannedLine } from './allocation';
@@ -134,6 +134,7 @@ type Worked = {
   resolved: Resolved | null;
   reference: boolean;
   values: Values;
+  sources: ReadonlyMap<string, string>;
   fields: FieldCandidate[];
   notes: string[];
   kindLabel: string;
@@ -288,7 +289,7 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   const id = m.materialId;
   const answers = withLegacyManual(stored, id);
   const name = m.fileName;
-  const w: Worked = { m, items: [], resolved: null, reference: false, values: {}, fields: [], notes: [], kindLabel: INVENTORY_COPY.unrecognised };
+  const w: Worked = { m, items: [], resolved: null, reference: false, values: {}, sources: new Map(), fields: [], notes: [], kindLabel: INVENTORY_COPY.unrecognised };
   const add = (item: PendingItem, check?: AnswerCheck): PendingItem => {
     const settled = settle(item, answers, check);
     answerables.set(item.itemId, check ? { item: settled, check } : { item: settled });
@@ -299,9 +300,18 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   switch (outcome.outcome) {
     case 'unrecognised': {
       const unreadable = outcome.reason === 'unreadable_document';
+      const photoOrScan = m.mediaType === 'image' || outcome.ocrBacked === true;
       w.notes.push(unreadable ? '读不出文件内容' : '没有匹配的版式');
       const proposal = m.mediaType === 'image' && outcome.clues ? proposeFolio(outcome.clues, stays) : null;
-      const why = unreadable ? '这份文件读不出内容。' : proposal ? FOLIO_PROPOSAL_COPY.why(proposal) : '没有任何版式匹配这份材料。';
+      const why = unreadable
+        ? photoOrScan
+          ? `这份图片读不出内容。${PHOTO_RETAKE_COPY.unrecognised}`
+          : '这份文件读不出内容。'
+        : proposal
+          ? FOLIO_PROPOSAL_COPY.why(proposal)
+          : photoOrScan
+            ? PHOTO_RETAKE_COPY.unrecognised
+            : '没有任何版式匹配这份材料。';
       const first = add(
         {
           ...choice(`unrecognised.${id}`, id, `认不出「${name}」`, why, [
@@ -500,8 +510,10 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
   const missing = resolved.missing.filter((key) => values[key] === undefined);
   if (missing.length > 0) {
     const slots = missing.map((key) => slotOf(resolved.kind, key) ?? { key, label: key, required: true, format: 'text' as const });
+    const photoOrScan = m.mediaType === 'image' || resolved.ocrBacked === true;
+    const missingWhy = photoOrScan ? PHOTO_RETAKE_COPY.missingRequired : '版式认出了这份材料，但有必填字段没读到，请对照原件补填。';
     const filled = add(
-      form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, '版式认出了这份材料，但有必填字段没读到，请对照原件补填。', slots.map((slot) => ({ ...pendingField(slot), required: true }))),
+      form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, missingWhy, slots.map((slot) => ({ ...pendingField(slot), required: true }))),
       (answer) => spec.check?.({ ...values, ...nonEmpty(fieldAnswer(answer)) }) ?? null,
     );
     if (filled.status === 'resolved') {
@@ -516,6 +528,7 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
   }
 
   w.values = values;
+  w.sources = sourceOf;
   // Every source's candidates stay visible (text layer and QR side by side); a `user` value replaces the candidates of
   // its key, since it is what counts now.
   const label = (key: string) => fieldLabel(resolved.kind, key);
@@ -883,6 +896,30 @@ export function inventoryView(
     }];
   });
 
+  const workedById = new Map(includedWorked.map((w) => [w.m.materialId, w]));
+  const reviewReasonOf = (w: Worked | undefined, fieldKey: string): ReviewFieldReason | null => {
+    if (!w?.resolved) return null;
+    const source = w.sources.get(fieldKey);
+    if (!source || source === 'user') return null;
+    if (isModelSource(source)) return 'ai_fallback';
+    if (w.m.mediaType === 'image' || w.resolved.ocrBacked === true) return 'photo_ocr';
+    return null;
+  };
+  const pushReviewField = (
+    target: LineReviewField[],
+    lineField: LineReviewFieldKey,
+    source: Worked | undefined,
+    fieldKey: string,
+    label: string,
+    format: LineReviewField['format'],
+  ) => {
+    if (!source) return;
+    const reason = reviewReasonOf(source, fieldKey);
+    if (!reason) return;
+    if (editables.get(editAddress(source.m.materialId, fieldKey))?.editClass !== 'fact_correctable') return;
+    target.push({ lineField, materialId: source.m.materialId, fieldKey, label, format, reason });
+  };
+
   const events: ExpenseEvent[] = [];
   const lines: Line[] = [];
   ordered.forEach(({ material, draft: own, leg, referenceMaterialIds: legReferences, evidenceNote: legNote }, index) => {
@@ -899,6 +936,25 @@ export function inventoryView(
     const receiptId = receiptByInvoice.get(material.materialId);
     const referenceMaterialIds = stay ? [stay.folioId] : receiptId ? [receiptId] : legReferences;
     const trip = { city: draft.city ?? null, origin: draft.origin ?? null, destination: draft.destination ?? null };
+    const reviewFields: LineReviewField[] = [];
+    const voucherWorked = workedById.get(material.materialId);
+    const itineraryWorked = legReferences.map((id) => workedById.get(id)).find((w) => w?.resolved?.kind === 'ride_itinerary');
+    if (stay) {
+      const folioWorked = workedById.get(stay.folioId);
+      pushReviewField(reviewFields, 'date', folioWorked, 'checkIn', fieldLabel('hotel_folio', 'checkIn'), 'date');
+      pushReviewField(reviewFields, 'endDate', folioWorked, 'checkOut', fieldLabel('hotel_folio', 'checkOut'), 'date');
+    } else if (itineraryWorked) {
+      const segIndex = leg === null ? 0 : leg - 1;
+      pushReviewField(reviewFields, 'date', itineraryWorked, `segments[${segIndex}].date`, fieldLabel('ride_itinerary', `segments[${segIndex}].date`), 'date');
+      if (trip.city) pushReviewField(reviewFields, 'city', itineraryWorked, `segments[${segIndex}].city`, fieldLabel('ride_itinerary', `segments[${segIndex}].city`), 'text');
+      if (trip.origin) pushReviewField(reviewFields, 'origin', itineraryWorked, `segments[${segIndex}].origin`, fieldLabel('ride_itinerary', `segments[${segIndex}].origin`), 'text');
+      if (trip.destination) pushReviewField(reviewFields, 'destination', itineraryWorked, `segments[${segIndex}].destination`, fieldLabel('ride_itinerary', `segments[${segIndex}].destination`), 'text');
+    } else if (voucherWorked?.resolved?.kind === 'taxi_receipt') {
+      pushReviewField(reviewFields, 'date', voucherWorked, 'travelDate', fieldLabel('taxi_receipt', 'travelDate'), 'date');
+      if (trip.city) pushReviewField(reviewFields, 'city', voucherWorked, 'city', fieldLabel('taxi_receipt', 'city'), 'text');
+    } else if (!actualDate && voucherWorked?.resolved?.kind === 'vat_invoice') {
+      pushReviewField(reviewFields, 'date', voucherWorked, 'issueDate', fieldLabel('vat_invoice', 'issueDate'), 'date');
+    }
     events.push({ eventId, no: index + 1, voucherMaterialId: material.materialId, referenceMaterialIds, category: draft.category, summary: draft.summary, evidenceNote: detail && !receiptId ? (actualDate ? `无餐饮小票；实际用餐日期由员工填写：${actualDate}` : '员工确认没有餐饮小票，按发票金额与开票日期报销') : dates && !stay ? `无结账单；实际住宿日期由员工填写：${dates.checkIn} 至 ${dates.checkOut}` : stay?.note ?? legNote, date: draft.date, endDate: draft.endDate, ...trip, grossAmount: draft.grossAmount });
     lines.push({
       lineId: `line.${key}`,
@@ -923,6 +979,7 @@ export function inventoryView(
       grossAmount: draft.grossAmount,
       netAmount: draft.netAmount,
       taxAmount: draft.taxAmount,
+      reviewFields,
     });
   });
 

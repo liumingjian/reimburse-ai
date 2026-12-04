@@ -499,6 +499,11 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   const detailOf = (item: PendingItem) => {
     const material = materialOf(item);
     const showReparse = reparseAllowed && !isExcludeOnlyItem(item) && canReparseMaterial(material);
+    const showRetake =
+      item.status === 'open' &&
+      snapshot.allowedActions.includes('reopen_upload') &&
+      (material?.mediaType === 'image' || item.why.includes('重拍')) &&
+      (item.itemId.startsWith('unrecognised.') || item.itemId.startsWith('missing_required.'));
     return (
       <section className="app-pending-detail" aria-label="待确认项详情">
         <div className="app-review-split">
@@ -524,11 +529,18 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
                 const outcome = await run((adapter) => adapter.supplementDiningEvidence(taskId, { pendingItemId: item.itemId, files }, snapshot.step.stepToken));
                 if (outcome.ok && outcome.snapshot.batches.at(-1)?.files.some((file) => file.status === 'accepted')) navigate(taskHash(taskId, 'inventory'));
               }} />
-            {showReparse ? (
+            {showReparse || showRetake ? (
               <ActionGroup error={errorAt(`reparse-${item.materialId}`)}>
-                <Button kind="ghost" size="sm" disabled={busy} onClick={() => void reparse(item)}>
-                  用 AI 重新识别
-                </Button>
+                {showReparse ? (
+                  <Button kind="ghost" size="sm" disabled={busy} onClick={() => void reparse(item)}>
+                    用 AI 重新识别
+                  </Button>
+                ) : null}
+                {showRetake ? (
+                  <Button kind="ghost" size="sm" href={taskHash(taskId, 'upload')}>
+                    去上传页替换原件
+                  </Button>
+                ) : null}
               </ActionGroup>
             ) : null}
             <MaterialFields material={material} />

@@ -353,7 +353,8 @@
       ],
       "grossAmount": "3640.00",
       "netAmount": "3433.96",
-      "taxAmount": "206.04"
+      "taxAmount": "206.04",
+      "reviewFields": []
     }
   ],
   "reimbursementSummary": {

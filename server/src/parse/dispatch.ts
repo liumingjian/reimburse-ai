@@ -27,7 +27,7 @@ export type Recognised = {
   tier?: 'l1' | 'l2';
 };
 // `clues`: the amounts and dates of a document no layout claims (`clues.ts`); outcomes stored before #341 lack them.
-export type Unrecognised = { outcome: 'unrecognised'; reason: 'no_layout' | 'unreadable_document'; clues?: Clues };
+export type Unrecognised = { outcome: 'unrecognised'; reason: 'no_layout' | 'unreadable_document'; clues?: Clues; ocrBacked?: boolean };
 // Each matching layout's parse is kept, so answering the ambiguity with a layout (#187) resolves the material without
 // parsing again. Outcomes stored before #187 lack it; choosing a layout for them then needs a new inventory run.
 export type Ambiguous = { outcome: 'ambiguous'; layouts: { id: string; label: string; recognised?: Recognised }[] };
@@ -57,7 +57,15 @@ function resolveBand(doc: ParseDoc, band: readonly Layout[]): ParseOutcome | nul
 export function dispatch(doc: ParseDoc, layouts: readonly Layout[]): ParseOutcome {
   const exact = layouts.filter((layout) => (layout.band ?? 'exact') === 'exact');
   const generic = layouts.filter((layout) => layout.band === 'generic');
-  return resolveBand(doc, exact) ?? resolveBand(doc, generic) ?? { outcome: 'unrecognised', reason: 'no_layout', clues: cluesOf(doc) };
+  return (
+    resolveBand(doc, exact) ??
+    resolveBand(doc, generic) ?? {
+      outcome: 'unrecognised',
+      reason: 'no_layout',
+      clues: cluesOf(doc),
+      ...(doc.mediaType === 'image' || doc.scanned ? { ocrBacked: true } : {}),
+    }
+  );
 }
 
 function parseWith(layout: Layout, doc: ParseDoc): Recognised {
