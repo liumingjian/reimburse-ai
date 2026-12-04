@@ -21,7 +21,7 @@ The app recognises each material and summarises what passed and what needs handl
 Preconditions: a fresh run. No ERP double is needed. `fixtures/generated/m01-hotel-invoice.pdf` and
 `m02-hotel-folio.pdf` are committed.
 
-- **Run it.** `rexec --background --timeout 1500 '.claude/skills/verify/verify.sh run new-task-upload'`.
+- **Run it.** `.claude/skills/verify/verify.sh run new-task-upload`.
 - **Create.** Click `getByRole('button', { name: '新建报销任务' })`. In `getByRole('dialog', { name: '新建报销任务' })`
   fill 常驻城市 and click 创建并上传材料. The URL ends `/#/task/<id>/upload`.
 - **Upload.** Call `setInputFiles([v.fixture('m01-hotel-invoice.pdf'), v.fixture('m02-hotel-folio.pdf')])` on the

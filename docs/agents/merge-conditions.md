@@ -6,13 +6,12 @@ subagent, or maintainer) picks the gate and runs it; a PR description names the 
 
 ## Pick the gate
 
-List the changed files on the agent server, then pass the printed paths to the tool as literal arguments (it runs
-nothing). Keep the two steps separate: the worktree guard refuses a `git` call nested in `$(...)` inside the rexec
-command.
+Run directly on this Mac mini from the repo or worktree root (it prints the gate and runs nothing):
 
 ```bash
-git diff --name-only --merge-base origin/main
-rexec "pnpm test:changed --gate server/src/a.ts web/src/b.tsx"   # the paths printed above
+pnpm test:changed --gate --base origin/main
+# or pass explicit paths:
+pnpm test:changed --gate server/src/a.ts web/src/b.tsx
 ```
 
 It prints `docs` or `standard`, and names any journey foundation the change touches. One moment, not a file, calls
