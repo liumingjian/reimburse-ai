@@ -48,6 +48,15 @@ const CONTINUATION_GAP = 1.8;
 // How far from a leg's baseline a non-wrapping cell may sit, in points.
 const BASELINE_TOLERANCE = 3;
 
+// Scale row/baseline tolerances to pixel height on image inputs so screenshots and photos tolerate mild OCR jitter
+// while PDF text layers keep their exact point tolerances.
+export function rowTolerance(doc: ParseDoc, pdfPoints = BASELINE_TOLERANCE): number {
+  if (doc.mediaType !== 'image') return pdfPoints;
+  const heights = doc.observations.map((o) => o.height).filter((h) => h > 0).sort((a, b) => a - b);
+  const median = heights[Math.floor(heights.length / 2)] ?? 0;
+  return Math.max(pdfPoints, median * (pdfPoints / 6));
+}
+
 const center = (o: TextObservation) => o.x + o.width / 2;
 
 // The 序号 column: its header cell, and its numeric cells (`1`, `2`, ...) that anchor the legs. A key of its own beside
@@ -68,7 +77,7 @@ type Header<C extends string> = { y: number; page: number; columns: { key: Key<C
 export function itineraryTable<C extends string>(spec: ItineraryTableSpec<C>): ItineraryTable<C> {
   // The first header row on one page, top to bottom.
   const headerOn = (doc: ParseDoc, page: number): Header<C> | null => {
-    for (const row of rows(doc, page, spec.headerTolerance ?? 3)) {
+    for (const row of rows(doc, page, rowTolerance(doc, spec.headerTolerance ?? BASELINE_TOLERANCE))) {
       const columns = row.flatMap((o): Header<C>['columns'] => {
         const text = compact(o.text);
         const key: Key<C> | undefined = INDEX.test(text) ? INDEX_KEY : spec.columns.find(([pattern]) => pattern.test(text))?.[1];
@@ -127,7 +136,9 @@ function continuous(list: readonly TextObservation[]): TextObservation[] {
 
 // The legs printed below one header, on the header's page.
 function legsBelow<C extends string>(doc: ParseDoc, head: Header<C>, spec: ItineraryTableSpec<C>): ItineraryLeg<C>[] {
-  const below = doc.observations.filter((o) => o.page === head.page && o.y < head.y - 2);
+  const baselineTolerance = rowTolerance(doc);
+  const headerGap = doc.mediaType === 'image' ? rowTolerance(doc, spec.headerTolerance ?? BASELINE_TOLERANCE) : 2;
+  const below = doc.observations.filter((o) => o.page === head.page && o.y < head.y - headerGap);
   const anchors = below.filter((o) => INDEX_CELL.test(compact(o.text)) && columnOf(head, o) === INDEX_KEY).sort((a, b) => b.y - a.y);
   return anchors.map((anchor, i) => {
     const previous = anchors[i - 1];
@@ -139,7 +150,7 @@ function legsBelow<C extends string>(doc: ParseDoc, head: Header<C>, spec: Itine
     for (const o of below) {
       const column = columnOf(head, o);
       if (!column || column === INDEX_KEY) continue;
-      const inRow = spec.wrapping.has(column) ? o.y <= top && o.y > bottom : Math.abs(o.y - anchor.y) <= BASELINE_TOLERANCE;
+      const inRow = spec.wrapping.has(column) ? o.y <= top && o.y > bottom : Math.abs(o.y - anchor.y) <= baselineTolerance;
       if (inRow) (cells[column] ??= []).push(o);
     }
     for (const column of Object.keys(cells) as C[]) {

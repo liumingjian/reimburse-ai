@@ -46,6 +46,28 @@ describe('ride_itinerary/amap', () => {
     const doc = caseDoc('fixture-m04-amap-itinerary');
     const outcome = recognised({ ...doc, mediaType: 'image' });
     expect(values(outcome)).toMatchObject({ segmentCount: '3', 'segments[2].amount': '21.65' });
+
+    const scale = 3;
+    const pixelImage: ParseDoc = {
+      ...doc,
+      mediaType: 'image',
+      observations: doc.observations.map((o, i) => ({
+        ...o,
+        x: o.x * scale,
+        y: o.y * scale + ((i % 3) - 1) * 5,
+        width: o.width * scale,
+        height: o.height * scale,
+      })),
+    };
+    const scaledOutcome = recognised(pixelImage);
+    expect(scaledOutcome).toMatchObject({ kind: 'ride_itinerary', layout: 'amap', missing: [], findings: [] });
+    expect(values(scaledOutcome)).toMatchObject({
+      segmentCount: '3',
+      itineraryTotal: '69.19',
+      'segments[0].city': '上海市',
+      'segments[0].carType': '经济型',
+      'segments[2].amount': '21.65',
+    });
   });
 
   it('merges a wrapped origin/destination cell by coordinates instead of cutting it', () => {

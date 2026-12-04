@@ -1,7 +1,7 @@
 import { cents, isoDate, money } from '../../money-date';
-import { allJoinedRows, compact, matchSpan, type ParseDoc, type TextObservation } from '../doc';
+import { allJoinedRows, matchSpan, type ParseDoc, type TextObservation } from '../doc';
 import { evidenceRef, ruleSource, type Candidate, type Finding, type Layout } from '../layout';
-import { cellRaw, cellText, itineraryTable } from './itinerary-table';
+import { cellRaw, cellText, itineraryTable, rowTolerance } from './itinerary-table';
 
 // `ride_itinerary/didi`: the 行程单 the 滴滴 platform issues (#445). Same slots as the 高德 行程单 (`amap-itinerary.ts`),
 // so pairing by 合计 and the per-leg lines work unchanged: `applyDate`, `segmentCount`, `itineraryTotal`, and per leg
@@ -61,12 +61,10 @@ const TABLE = itineraryTable<Column>({
 
 // The carrier named by the face's title, or null when the document carries no title this 版式 reads.
 function titledCarrier(doc: ParseDoc): string | null {
-  for (const o of doc.observations) {
-    const text = compact(o.text);
-    for (const face of FACES) {
-      const match = face.title.exec(text);
-      if (match) return face.carrier(match);
-    }
+  const lines = allJoinedRows(doc, rowTolerance(doc));
+  for (const face of FACES) {
+    const found = matchSpan(lines, face.title);
+    if (found) return face.carrier(found.match);
   }
   return null;
 }
@@ -115,7 +113,7 @@ export const didiItinerary: Layout = {
       if (value) candidates.push({ key, value, source, parserVersion: VERSION, evidence: source === SOURCE ? 'explicit' : 'derived', refs: evidenceRef(evidence) });
     };
 
-    const lines = allJoinedRows(doc);
+    const lines = allJoinedRows(doc, rowTolerance(doc));
     const apply = matchSpan(lines, APPLY_DATE);
     if (apply) add('applyDate', apply.match[1], apply.span.observations);
 

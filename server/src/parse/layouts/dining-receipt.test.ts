@@ -72,7 +72,14 @@ describe('dining receipt recognition', () => {
     expect(outcome.candidates.map((candidate) => candidate.key)).toEqual(['paidAmount']);
   });
 
-  it.each(['入住日期', '到店日期', '抵店日期', '离店日期', '退房日期', '房号', '房间号'])('rejects the hotel anchor %s', (anchor) => {
+  it.each([
+    '入住日期', '到店日期', '抵店日期', '进店日期',
+    '入住时间', '到店时间', '抵店时间', '进店时间',
+    '离店日期', '退房日期', '离店时间', '退房时间',
+    '入离日期', '住离日期', '入住/离店日期', 'Stay Dates', 'Check-in/Check-out',
+    '房号', '房间号', '房间编号', '客房号',
+    'Check-in', 'check-in', 'Check-out', 'CHECK-OUT', 'Arrival', 'Departure', 'Room No.',
+  ])('rejects the hotel anchor %s', (anchor) => {
     expect(dispatch(receipt(['结账单', '实付：240.00', `${anchor}：2026-08-18`]), LAYOUTS).outcome).toBe('unrecognised');
   });
 });
