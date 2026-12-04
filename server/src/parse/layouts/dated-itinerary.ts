@@ -1,5 +1,5 @@
 import { cents, isoDate, money } from '../../money-date';
-import type { ParseDoc, TextObservation } from '../doc';
+import { normalise, type ParseDoc, type TextObservation } from '../doc';
 import { evidenceRef, ruleSource, type Candidate, type Finding, type LayoutResult } from '../layout';
 import { cellRaw, cellText, type ItineraryTable } from './itinerary-table';
 
@@ -18,8 +18,8 @@ const FULL_DATE_COMPACT = new RegExp(`^(\\d{4})([-/.])(\\d{2})\\2(\\d{2})(?:${WE
 const MONTH_DAY_SPACED = new RegExp(`^(\\d{1,2})([-/.])(\\d{1,2})(?:(?:\\s+${WEEKDAY})?(?:[T\\s]+${CLOCK})?(?:\\s*${WEEKDAY})?)?$`);
 const MONTH_DAY_COMPACT = new RegExp(`^(\\d{2})([-/.])(\\d{2})(?:${WEEKDAY}?T?${CLOCK}?${WEEKDAY}?)?$`);
 
-type Undecided = 'no_range' | 'reversed' | 'outside' | 'ambiguous';
-const UNDECIDED: Readonly<Record<Undecided, (range: string) => string>> = {
+export type UndecidedYearReason = 'no_range' | 'reversed' | 'outside' | 'ambiguous';
+export const UNDECIDED_YEAR_REASONS: Readonly<Record<UndecidedYearReason, (range: string) => string>> = {
   no_range: () => '定不了年份：行程起止日期没读到',
   reversed: (range) => `定不了年份：行程起止日期 ${range} 起止颠倒`,
   outside: (range) => `不在行程起止日期 ${range} 内，定不了年份`,
@@ -29,10 +29,10 @@ const UNDECIDED: Readonly<Record<Undecided, (range: string) => string>> = {
 type ParsedLegTime =
   | { kind: 'explicit'; date: string; time?: string | undefined }
   | { kind: 'derived'; date: string; time?: string | undefined }
-  | { kind: 'undecided'; monthDay: string; reason: Undecided }
+  | { kind: 'undecided'; monthDay: string; reason: UndecidedYearReason }
   | { kind: 'unreadable' };
 
-function yearFromRange(month: number, day: number, range: DateRange | null): { date: string } | { date: null; reason: Undecided } {
+export function yearFromRange(month: number, day: number, range: DateRange | null): { date: string } | { date: null; reason: UndecidedYearReason } {
   if (!range) return { date: null, reason: 'no_range' };
   if (range.from > range.to) return { date: null, reason: 'reversed' };
   const fits: string[] = [];
@@ -76,10 +76,18 @@ function parseLegTime(observations: readonly TextObservation[] | undefined, allo
 }
 
 // Only an explicit municipal prefix counts; an address containing a city name later is not city evidence.
-function sameRouteCity(origin: string | null, destination: string | null): string | null {
-  const prefix = (value: string | null) => /^([\p{Script=Han}]{2,8}?市)/u.exec(value ?? '')?.[1] ?? null;
-  const from = prefix(origin);
-  return from && !/(省|自治区|自治州|地区)/.test(from) && from === prefix(destination) ? from : null;
+const MUNICIPAL_PREFIX = /^([\p{Script=Han}]{2,8}?市)/u;
+export const NON_CITY_ADMIN = /(省|自治区|自治州|地区)/;
+
+export function municipalPrefix(address: string | null | undefined): string | null {
+  if (!address) return null;
+  const hit = MUNICIPAL_PREFIX.exec(normalise(address))?.[1] ?? null;
+  return hit && !NON_CITY_ADMIN.test(hit) ? hit : null;
+}
+
+export function sameRouteCity(origin: string | null | undefined, destination: string | null | undefined): string | null {
+  const from = municipalPrefix(origin);
+  return from && from === municipalPrefix(destination) ? from : null;
 }
 
 export function parseDatedItinerary<C extends string = DatedColumn>(doc: ParseDoc, options: {
@@ -139,7 +147,7 @@ export function parseDatedItinerary<C extends string = DatedColumn>(doc: ParseDo
     const no = i + 1;
     if (leg.index !== no) refuse(`segment_index_unexpected.${no}`, `第 ${no} 段的序号读成了 ${leg.index}；整块不采用。`);
     if (leg.parsedTime.kind === 'unreadable') refuse(`segment_field_unreadable.${no}.date`, `第 ${no} 段的用车日期没读到有效值；整块不采用。`);
-    else if (leg.parsedTime.kind === 'undecided') refuse(`segment_year_undecided.${no}`, `第 ${no} 段的上车日期 ${leg.parsedTime.monthDay} ${UNDECIDED[leg.parsedTime.reason](rangeText)}；整块不采用。`);
+    else if (leg.parsedTime.kind === 'undecided') refuse(`segment_year_undecided.${no}`, `第 ${no} 段的上车日期 ${leg.parsedTime.monthDay} ${UNDECIDED_YEAR_REASONS[leg.parsedTime.reason](rangeText)}；整块不采用。`);
     if (leg.amount === null) refuse(`segment_field_unreadable.${no}.amount`, `第 ${no} 段的金额没读到；整块不采用。`);
     if (!leg.origin || !leg.destination) refuse(`route_incomplete.${no}`, `第 ${no} 段的起点或终点没有完整读到，不能用半截路线。`);
   });

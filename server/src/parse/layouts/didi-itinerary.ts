@@ -1,6 +1,7 @@
-import { cents, isoDate, money } from '../../money-date';
+import { cents, money } from '../../money-date';
 import { allJoinedRows, matchSpan, type ParseDoc, type TextObservation } from '../doc';
 import { evidenceRef, ruleSource, type Candidate, type Finding, type Layout } from '../layout';
+import { UNDECIDED_YEAR_REASONS, yearFromRange } from './dated-itinerary';
 import { cellRaw, cellText, itineraryTable, rowTolerance } from './itinerary-table';
 
 // `ride_itinerary/didi`: the 行程单 the 滴滴 platform issues (#445). Same slots as the 高德 行程单 (`amap-itinerary.ts`),
@@ -69,32 +70,6 @@ function titledCarrier(doc: ParseDoc): string | null {
   return null;
 }
 
-type YearRange = { from: string; to: string };
-type Undecided = 'no_range' | 'reversed' | 'outside' | 'ambiguous';
-type LegDate = { date: string } | { date: null; reason: Undecided };
-
-// Why a leg's year was not decided, for its refusal; `range` is 行程起止日期 as printed.
-const UNDECIDED: Readonly<Record<Undecided, (range: string) => string>> = {
-  no_range: () => '定不了年份：行程起止日期没读到',
-  reversed: (range) => `定不了年份：行程起止日期 ${range} 起止颠倒`,
-  outside: (range) => `不在行程起止日期 ${range} 内，定不了年份`,
-  ambiguous: (range) => `在行程起止日期 ${range} 内对得上不止一个年份，没有采用`,
-};
-
-// `year_from_range`: the one year that puts `MM-DD` inside 行程起止日期 (ISO dates compare as strings).
-function yearFromRange(month: number, day: number, range: YearRange | null): LegDate {
-  if (!range) return { date: null, reason: 'no_range' };
-  if (range.from > range.to) return { date: null, reason: 'reversed' };
-  const fits: string[] = [];
-  for (let year = Number(range.from.slice(0, 4)); year <= Number(range.to.slice(0, 4)); year += 1) {
-    const date = isoDate(year, month, day);
-    if (date && date >= range.from && date <= range.to) fits.push(date);
-  }
-  const [only] = fits;
-  if (fits.length === 1 && only) return { date: only };
-  return { date: null, reason: fits.length === 0 ? 'outside' : 'ambiguous' };
-}
-
 export const didiItinerary: Layout = {
   kind: KIND,
   name: NAME,
@@ -145,7 +120,7 @@ export const didiItinerary: Layout = {
       const no = i + 1;
       if (leg.index !== no) refuse(`segment_index_unexpected.${no}`, `第 ${no} 段的序号读成了 ${leg.index}；整块不采用。`);
       if (!leg.date) refuse(`segment_field_unreadable.${no}.date`, `第 ${no} 段的上车时间没读到；整块不采用。`);
-      else if (leg.date.date === null) refuse(`segment_year_undecided.${no}`, `第 ${no} 段的上车日期 ${leg.monthDay} ${UNDECIDED[leg.date.reason](rangeText)}；整块不采用。`);
+      else if (leg.date.date === null) refuse(`segment_year_undecided.${no}`, `第 ${no} 段的上车日期 ${leg.monthDay} ${UNDECIDED_YEAR_REASONS[leg.date.reason](rangeText)}；整块不采用。`);
       if (leg.amount === null) refuse(`segment_field_unreadable.${no}.amount`, `第 ${no} 段的金额没读到；整块不采用。`);
     });
     // The sum is judged only when every amount was read: a missing amount is already named above.

@@ -51,6 +51,7 @@ export const REQUIRED_EXPECTATIONS: Readonly<Record<string, readonly string[]>> 
   'ride_itinerary/didi': ['applyDate', 'segmentCount', 'itineraryTotal', 'segments[0].city'],
   'ride_itinerary/baidu': ['applyDate', 'segmentCount', 'itineraryTotal', 'segments[0].date', 'segments[0].city', 'segments[0].origin', 'segments[0].destination', 'segments[0].amount'],
   'ride_itinerary/ruqi': ['applyDate', 'segmentCount', 'itineraryTotal', 'segments[0].date', 'segments[0].city', 'segments[0].origin', 'segments[0].destination', 'segments[0].amount'],
+  'ride_itinerary/generic': ['applyDate', 'segmentCount', 'itineraryTotal', 'segments[0].date', 'segments[0].city', 'segments[0].origin', 'segments[0].destination', 'segments[0].amount'],
   // #212: a folio exists to prove a hotel invoice's stay dates. Both folio photos reached no layout while every scored
   // row stayed green, because no folio sample was in the corpus at all; a folio sample must write both dates down.
   'hotel_folio/labelled': ['checkIn', 'checkOut'],
@@ -115,7 +116,13 @@ function isL2Outcome(outcome: Recognised): boolean {
 }
 
 function isCleanL1Outcome(outcome: Recognised): boolean {
-  return !isL2Outcome(outcome) && outcome.missing.length === 0 && !outcome.findings.some((f) => f.kind === 'validation');
+  return (
+    !isL2Outcome(outcome) &&
+    !outcome.l2Attempted &&
+    !outcome.l1LowOcr &&
+    outcome.missing.length === 0 &&
+    !outcome.findings.some((f) => f.kind === 'validation')
+  );
 }
 
 // Deterministic L1 read (`factsOf` origin `face` or `derived`), excluding conflicts and excluding L2 (`model`) or
@@ -196,7 +203,7 @@ async function evaluate(root: string, parse: CorpusParser, required: Readonly<Re
     } else if (outcome.outcome === 'unrecognised') {
       if (layoutId === 'unrecognised') {
         group.recognised += 1;
-        group.l1Hits += 1;
+        if (!outcome.l2Attempted) group.l1Hits += 1;
       } else group.unrecognised += 1;
     } else if (outcome.outcome === 'ambiguous') group.ambiguous += 1;
     else group.failed += 1;

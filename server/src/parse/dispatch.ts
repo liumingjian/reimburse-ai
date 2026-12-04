@@ -25,9 +25,19 @@ export type Recognised = {
   ocrBacked?: boolean;
   // Recognition tier that produced this outcome (ADR-0044); absent means deterministic L1.
   tier?: 'l1' | 'l2';
+  // True when deterministic L1 would escalate on Trigger #4 (key OCR score < 0.90) even if L2 is off/degraded.
+  l1LowOcr?: boolean;
+  // True when L2 模型兜底 was actually invoked for this material (even if it degraded back to L1).
+  l2Attempted?: boolean;
 };
 // `clues`: the amounts and dates of a document no layout claims (`clues.ts`); outcomes stored before #341 lack them.
-export type Unrecognised = { outcome: 'unrecognised'; reason: 'no_layout' | 'unreadable_document'; clues?: Clues; ocrBacked?: boolean };
+export type Unrecognised = {
+  outcome: 'unrecognised';
+  reason: 'no_layout' | 'unreadable_document';
+  clues?: Clues;
+  ocrBacked?: boolean;
+  l2Attempted?: boolean;
+};
 // Each matching layout's parse is kept, so answering the ambiguity with a layout (#187) resolves the material without
 // parsing again. Outcomes stored before #187 lack it; choosing a layout for them then needs a new inventory run.
 export type Ambiguous = { outcome: 'ambiguous'; layouts: { id: string; label: string; recognised?: Recognised }[] };

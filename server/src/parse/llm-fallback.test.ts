@@ -387,6 +387,63 @@ describe('L2 text-model fallback for long-tail 行程单', () => {
     expect(badField.candidates.some((c) => c.key.startsWith('segments['))).toBe(false);
   });
 
+  it('rejects whole leg block when seg.index is missing/non-integer or itineraryTotal is absent', async () => {
+    // Missing and non-integer segment indexes must NOT default to idx + 1.
+    fake = await startFakeOpenAiServer(() => ({
+      content: {
+        kind: 'ride_itinerary',
+        segmentCount: { value: '2', quote: '2段行程' },
+        itineraryTotal: { value: '68.50', quote: '总额 68.50 元' },
+        segments: [
+          {
+            date: { value: '2026-06-15', quote: '2026-06-15' },
+            origin: { value: '虹桥火车站', quote: '虹桥火车站' },
+            destination: { value: '漕河泾开发区', quote: '漕河泾开发区' },
+            amount: { value: '38.50', quote: '¥38.50' },
+          },
+          {
+            index: 2.5,
+            date: { value: '2026-06-15', quote: '2026-06-15' },
+            origin: { value: '漕河泾开发区', quote: '漕河泾开发区' },
+            destination: { value: '静安寺', quote: '静安寺' },
+            amount: { value: '30.00', quote: '¥30.00' },
+          },
+        ],
+      },
+    }));
+
+    const badIndex = await parseMaterial(pdfInput('bad-index.pdf'), readersFor(longTailItineraryDoc), LAYOUTS, { llm: llmFor(fake) });
+    expect(badIndex).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', tier: 'l2' });
+    if (badIndex.outcome !== 'recognised') throw new Error('expected recognised');
+    expect(badIndex.findings.map((f) => f.code)).toEqual(expect.arrayContaining(['segment_index_unexpected.1', 'segment_index_unexpected.2']));
+    expect(badIndex.candidates.some((c) => c.key.startsWith('segments['))).toBe(false);
+
+    // Missing itineraryTotal must NOT bypass leg sum conservation.
+    fake.setHandler(() => ({
+      content: {
+        kind: 'ride_itinerary',
+        segmentCount: { value: '1', quote: '1段行程' },
+        itineraryTotal: null,
+        segments: [
+          {
+            index: 1,
+            date: { value: '2026-06-15', quote: '2026-06-15' },
+            origin: { value: '虹桥火车站', quote: '虹桥火车站' },
+            destination: { value: '漕河泾开发区', quote: '漕河泾开发区' },
+            amount: { value: '38.50', quote: '¥38.50' },
+          },
+        ],
+      },
+    }));
+
+    const missingTotal = await parseMaterial(pdfInput('missing-total.pdf'), readersFor(longTailItineraryDoc), LAYOUTS, { llm: llmFor(fake) });
+    expect(missingTotal).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', tier: 'l2' });
+    if (missingTotal.outcome !== 'recognised') throw new Error('expected recognised');
+    expect(missingTotal.findings).toContainEqual(expect.objectContaining({ kind: 'validation', code: 'segment_total_missing' }));
+    expect(missingTotal.missing).toContain('itineraryTotal');
+    expect(missingTotal.candidates.some((c) => c.key.startsWith('segments['))).toBe(false);
+  });
+
   it('refuses landmark-guessed city while allowing same-city municipal prefix derivation and rejecting cross-city single city', async () => {
     const noCityDoc = textLinesDoc([
       '畅行乘车凭证',

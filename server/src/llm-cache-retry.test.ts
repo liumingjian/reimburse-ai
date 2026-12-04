@@ -458,6 +458,83 @@ describe('per-material 「用 AI 重新识别」 (POST /api/tasks/:id/actions/re
     });
   });
 
+  it('preserves manual 「用 AI 重新识别」 results on L1-passing files across re-inventories with zero extra HTTP calls and zero drift', async () => {
+    const l1FolioPng = await makePhotoPng({ r: 230, g: 232, b: 228 });
+    const l1FolioUpload: Upload = { name: '高置信度水单.png', bytes: l1FolioPng, type: 'image/png' };
+    const highOcrLines = (lines: string[]): ParseDoc => ({
+      mediaType: 'image',
+      pageCount: 1,
+      codes: [],
+      observations: lines.map((text, index) => ({
+        id: `p1.${index + 1}`,
+        page: 1,
+        x: 36,
+        y: 740 - index * 24,
+        width: 300,
+        height: 14,
+        text,
+        raw: text,
+        score: 0.99,
+      })),
+    });
+    const readers = routedReaders({
+      // L1 hotel_folio/labelled succeeds cleanly with high OCR (>= 0.90), reading checkIn as 2026-08-08.
+      [sha256(l1FolioPng)]: highOcrLines(['入住日期：2026-08-08', '离店日期：2026-08-22', '消费合计：3640.00']),
+    });
+
+    let round = 1;
+    const fake = await startFakeOpenAiServer(() => ({
+      content: {
+        kind: 'hotel_folio',
+        checkIn: { value: round === 1 ? '2026-08-09' : '2026-08-12', quote: '入住日期：2026-08-09' },
+        checkOut: { value: '2026-08-22', quote: '离店日期：2026-08-22' },
+        folioTotal: { value: '3640.00', quote: '消费合计：3640.00' },
+      },
+    }));
+    activeFakes.push(fake);
+
+    const server = await scenarioServer({
+      parser: inlineExecutor(LAYOUTS, readers),
+      llmConfig: llmFor(fake),
+    });
+    activeServers.push(server);
+
+    // 1. Initial inventory stays 100% L1-local (0 OpenAI calls) and adopts L1's 2026-08-08.
+    const scene = await scenario(server).at('project', {
+      materials: ['m01', l1FolioUpload],
+      stayTrio: 'answered',
+    });
+    expect(fake.requests).toHaveLength(0);
+    expect(scene.reached.lines.find((l) => l.category.code === 'accommodation')).toMatchObject({
+      date: '2026-08-08',
+      endDate: '2026-08-22',
+    });
+
+    // 2. Manual 「用 AI 重新识别」 calls L2 once and fixes checkIn to 2026-08-09.
+    const folio = byFileName(scene.reached, l1FolioUpload.name);
+    const reparsed = await scene.accept('reparse-material', { materialId: folio.materialId });
+    expect(fake.requests).toHaveLength(1);
+    expect(reparsed.lines.find((l) => l.category.code === 'accommodation')).toMatchObject({
+      date: '2026-08-09',
+      endDate: '2026-08-22',
+    });
+
+    // 3. Reopen upload, add an extra file (m07 rail ticket), and re-inventory:
+    // L1 still passes cleanly (escalation === null), yet cached manual L2 result MUST survive with 0 extra HTTP calls!
+    round = 2;
+    await scene.accept('reopen-upload');
+    const http = api(() => scene.client);
+    await http.upload(scene.task.taskId, [sample('m07')]);
+    const reinv = await scene.run('start-inventory');
+
+    expect(fake.requests).toHaveLength(1);
+    expect(reinv.lines.find((l) => l.category.code === 'accommodation')).toMatchObject({
+      date: '2026-08-09',
+      endDate: '2026-08-22',
+    });
+    expect(reinv.lines.some((l) => l.category.code === 'long_distance')).toBe(true);
+  });
+
   it('enforces admission/refusal boundaries (before inventory, confirmed, after first ERP attempt, terminal states, stale token, excluded/missing)', async () => {
     const folioPng = await makePhotoPng({ r: 215, g: 215, b: 215 });
     const folioUpload: Upload = { name: '边界结账单.png', bytes: folioPng, type: 'image/png' };

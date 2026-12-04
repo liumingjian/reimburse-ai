@@ -6,8 +6,9 @@ import { factsOf, isDerivedSource } from './parse/facts';
 import { pairHotelStays } from './hotel-stay';
 import { deriveDiningEvidence, diningProblem } from './dining-evidence';
 import { KINDS, type EventDraft } from './kind-policy';
-import { daysBetween, slotCents } from './money-date';
+import { slotCents } from './money-date';
 import { CATEGORIES, fieldLabel, slotOf, type Slot, type SlotFormat } from './parse/slots';
+import { HOTEL_STAY_FINDING_CODES, hotelFolioStayFindings, isVatAmountConserved } from './parse/validators';
 import { chosen, EXCLUDE, givenUpOf, settle, type AnswerCheck, type Answerable, type StoredAnswers } from './pending/answers';
 import { missingReference } from './pending/missing-reference';
 import { editAddress, editedValue, type Editable } from './pending/edits';
@@ -118,6 +119,7 @@ const VALIDATION_TITLES: Readonly<Record<string, string>> = {
   segment_year_undecided: '逐段明细的上车日期定不了年份',
   route_incomplete: '行程路线没有完整读到',
   dates_reversed: '入住和离店日期颠倒',
+  nights_mismatch: '入住晚数与日期对不上',
 };
 const validationTitle = (code: string) => VALIDATION_TITLES[code.split('.')[0] ?? code] ?? '金额核对不通过';
 
@@ -321,6 +323,7 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
             { key: MANUAL_FILL_CHOICE, label: '手工补填' },
           ]),
           manualKinds: MANUAL_FORMS,
+          ...(photoOrScan ? { retakeSuggested: true as const } : {}),
         },
         (answer) => {
           const filled = manualFilled(answer);
@@ -467,33 +470,48 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
     }
   }
 
+  // Gaps of a recognised material use the manual-fill form with just the missing slots. Settled before dynamic
+  // post-edit checks so newly filled values participate immediately in stay-date / conservation validation.
+  const photoOrScan = m.mediaType === 'image' || resolved.ocrBacked === true;
+  const missing = resolved.missing.filter((key) => values[key] === undefined);
+  if (missing.length > 0) {
+    const slots = missing.map((key) => slotOf(resolved.kind, key) ?? { key, label: key, required: true, format: 'text' as const });
+    const missingWhy = photoOrScan ? PHOTO_RETAKE_COPY.missingRequired : '版式认出了这份材料，但有必填字段没读到，请对照原件补填。';
+    const missingItem: PendingItem = {
+      ...form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, missingWhy, slots.map((slot) => ({ ...pendingField(slot), required: true }))),
+      ...(photoOrScan ? { retakeSuggested: true as const } : {}),
+    };
+    const filled = add(
+      missingItem,
+      (answer) => spec.check?.({ ...values, ...nonEmpty(fieldAnswer(answer)) }) ?? null,
+    );
+    if (filled.status === 'resolved') {
+      for (const [key, value] of Object.entries(nonEmpty(fieldAnswer(filled.answer)))) {
+        values[key] = value;
+        sourceOf.set(key, 'user');
+      }
+      // Filled in: the gap is gone, so it is no longer what the 校验 column has to say.
+    } else {
+      w.notes.push(`${MISSING_REQUIRED_CHECK}${slots.map((slot) => slot.label).join('、')}`);
+    }
+  }
+
   // One blocker per material and cause. A per-leg refusal reports itself in its own message — an itinerary with a gap
   // in the middle refuses every leg after it — but each of those messages would otherwise become its own 待确认项 with
   // the same title and the same single action (排除), and 待确认项 is what the user is asked to work through. Every
   // message is still kept as a note.
+  // For `hotel_folio`, stay checks (`dates_reversed`, `nights_mismatch`, `same_day_stay`) are always re-evaluated
+  // dynamically against the post-edit resolved values so editing dates into conflict with parsed `nights` immediately
+  // raises blocking `nights_mismatch` without deadlocking single-field fixes.
   const correctableSource =
     resolved.tier === 'l2' ||
-    resolved.ocrBacked === true ||
-    m.mediaType === 'image' ||
+    photoOrScan ||
     resolved.candidates.some((c) => isModelSource(c.source));
   const findingResolvedByEdit = (code: string): boolean => {
-    const checkIn = values['checkIn'];
-    const checkOut = values['checkOut'];
-    if (code === 'dates_reversed') {
-      return (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user') && Boolean(checkIn && checkOut && checkOut >= checkIn);
-    }
-    if (code === 'nights_mismatch') {
-      const nights = values['nights'];
-      return (
-        (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user' || sourceOf.get('nights') === 'user') &&
-        Boolean(checkIn && checkOut && nights !== undefined && /^\d+$/.test(nights) && daysBetween(checkIn, checkOut) === Number(nights))
-      );
-    }
     if (code === 'total_not_conserved') {
-      const [n, t, g] = [slotCents(values['netAmount']), slotCents(values['taxAmount']), slotCents(values['totalAmount'])];
       return (
         (sourceOf.get('netAmount') === 'user' || sourceOf.get('taxAmount') === 'user' || sourceOf.get('totalAmount') === 'user') &&
-        n !== null && t !== null && g !== null && n + t === g
+        isVatAmountConserved(values)
       );
     }
     if (code === 'invalid_date') {
@@ -511,8 +529,14 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
     }
     return false;
   };
+  const stayFieldEdited =
+    resolved.kind === 'hotel_folio' &&
+    (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user' || sourceOf.get('nights') === 'user');
+  const effectiveFindings = stayFieldEdited
+    ? [...resolved.findings.filter((f) => !HOTEL_STAY_FINDING_CODES.has(f.code)), ...hotelFolioStayFindings(values)]
+    : resolved.findings;
   const raised = new Set<string>();
-  for (const finding of resolved.findings) {
+  for (const finding of effectiveFindings) {
     if (finding.kind === 'advisory') w.notes.push(finding.message);
     if (finding.kind === 'validation') {
       if (findingResolvedByEdit(finding.code)) continue;
@@ -520,30 +544,16 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
       const cause = finding.code.split('.')[0] ?? finding.code;
       if (!raised.has(cause)) {
         raised.add(cause);
-        const guidance = correctableSource ? '请对照原件纠正或排除这份材料。' : '票面事实不能修改。';
-        add(choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}${guidance}${REPLACE_HINT}`, [EXCLUDE]));
+        const guidance = photoOrScan
+          ? PHOTO_RETAKE_COPY.validationFailure
+          : correctableSource
+            ? `请对照原件纠正或排除这份材料。${REPLACE_HINT}`
+            : `票面事实不能修改。${REPLACE_HINT}`;
+        add({
+          ...choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}${guidance}`, [EXCLUDE]),
+          ...(photoOrScan ? { retakeSuggested: true as const } : {}),
+        });
       }
-    }
-  }
-
-  // Gaps of a recognised material use the manual-fill form with just the missing slots.
-  const missing = resolved.missing.filter((key) => values[key] === undefined);
-  if (missing.length > 0) {
-    const slots = missing.map((key) => slotOf(resolved.kind, key) ?? { key, label: key, required: true, format: 'text' as const });
-    const photoOrScan = m.mediaType === 'image' || resolved.ocrBacked === true;
-    const missingWhy = photoOrScan ? PHOTO_RETAKE_COPY.missingRequired : '版式认出了这份材料，但有必填字段没读到，请对照原件补填。';
-    const filled = add(
-      form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, missingWhy, slots.map((slot) => ({ ...pendingField(slot), required: true }))),
-      (answer) => spec.check?.({ ...values, ...nonEmpty(fieldAnswer(answer)) }) ?? null,
-    );
-    if (filled.status === 'resolved') {
-      for (const [key, value] of Object.entries(nonEmpty(fieldAnswer(filled.answer)))) {
-        values[key] = value;
-        sourceOf.set(key, 'user');
-      }
-      // Filled in: the gap is gone, so it is no longer what the 校验 column has to say.
-    } else {
-      w.notes.push(`${MISSING_REQUIRED_CHECK}${slots.map((slot) => slot.label).join('、')}`);
     }
   }
 

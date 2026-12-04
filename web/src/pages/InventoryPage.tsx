@@ -26,6 +26,7 @@ import { LatestUploadRejections } from './LatestUploadRejections';
 import { useAction } from '../shell/useAction';
 import { ActionError } from '../shell/ActionError';
 import { PAGE_COPY } from './page-copy';
+import { canReparseMaterial } from './reparse';
 
 // Material inventory (材料盘点) page: inventory progress and the material list only. While inventory runs it shows
 // phased progress; afterwards a Carbon expandable table with one row per expense event (费用事件) group (adjacent
@@ -112,15 +113,6 @@ function groupParts(group: Group) {
 // When the evidence conclusion already contains a material's check text verbatim (for example the reference's
 // "26.69 + 20.85 + 21.65 = 69.19，按分守恒"), the cell points to the conclusion instead of repeating it.
 // This only compares two server strings; it rewrites and judges nothing.
-function canReparseMaterial(material: Material): boolean {
-  if (material.status === 'excluded' || material.status === 'uploaded') return false;
-  if (material.kind === 'rail_ticket') return false;
-  if (material.kind === 'vat_invoice' && material.mediaType === 'pdf' && material.fields.length > 0 && material.fields.every((field) => field.editClass === 'fact_locked')) {
-    return false;
-  }
-  return true;
-}
-
 function RestoreMaterial({ material, snapshot }: { material: Material; snapshot: TaskSnapshot }) {
   const { busy, error, run } = useAction(snapshot.task.taskId);
   if (material.status !== 'excluded' || !snapshot.allowedActions.includes('restore_material')) return null;
@@ -129,7 +121,7 @@ function RestoreMaterial({ material, snapshot }: { material: Material; snapshot:
 
 function ReparseMaterial({ material, snapshot }: { material: Material; snapshot: TaskSnapshot }) {
   const { busy, error, run } = useAction(snapshot.task.taskId);
-  if (!snapshot.allowedActions.includes('reparse_material') || !canReparseMaterial(material)) return null;
+  if (!canReparseMaterial(snapshot, material)) return null;
   return (
     <div>
       <Button

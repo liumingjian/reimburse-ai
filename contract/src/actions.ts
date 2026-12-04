@@ -350,10 +350,10 @@ export const REPARSE_MATERIAL_ERRORS = {
   notReady: '当前材料盘点完成后才能重新识别材料。',
   confirmed: '整单明细已确认，请先重新打开上传后再重新识别。',
   excluded: '这份材料已排除，恢复后才能重新识别。',
-  originalMissing: '找不到这份材料的原件文件，已保留原有识别结果。',
-  unconfigured: '当前未开启 AI 识别，已保留原有识别结果；请对照原件手工补填或修改。',
-  notApplicable: '这份材料不支持 AI 重新识别，已保留原有识别结果。',
-  failed: 'AI 重新识别暂时不可用，已保留原有识别结果；请稍后重试或对照原件手工补填。',
+  originalMissing: '找不到这份材料的原件文件，已保留原有读数。',
+  unconfigured: '当前未开启 AI 识别，已保留原有读数；请对照原件手工补填或修改。',
+  notApplicable: '这份材料不支持 AI 重新识别，已保留原有读数。',
+  failed: 'AI 重新识别暂时不可用，已保留原有读数；请稍后重试或对照原件手工补填。',
 } as const;
 
 export const ReparseMaterialInputSchema = z.object({

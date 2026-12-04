@@ -120,20 +120,24 @@ export async function executeL2Fallback(
     },
     options.signal,
   );
-  if (!response.ok) return { outcome: payload.l1, completed: false, modelId: model, failureReason: response.reason };
+  const attemptedFallback =
+    payload.l1.outcome === 'recognised' || payload.l1.outcome === 'unrecognised'
+      ? { ...payload.l1, l2Attempted: true }
+      : payload.l1;
+  if (!response.ok) return { outcome: attemptedFallback, completed: false, modelId: model, failureReason: response.reason };
 
   const raw = response.data;
   const returnedKind = typeof raw['kind'] === 'string' ? raw['kind'].trim() : '';
 
   // Hard safety boundary: unconditionally refuse unanchored vat_invoice / rail_ticket classification.
   if (anchoredKind === null && FORBIDDEN_UNANCHORED_KINDS.has(returnedKind)) {
-    return { outcome: payload.l1, completed: true, modelId: model };
+    return { outcome: attemptedFallback, completed: true, modelId: model };
   }
-  if (!returnedKind || returnedKind === 'unknown') return { outcome: payload.l1, completed: true, modelId: model };
-  if (anchoredKind !== null && returnedKind !== anchoredKind) return { outcome: payload.l1, completed: true, modelId: model };
+  if (!returnedKind || returnedKind === 'unknown') return { outcome: attemptedFallback, completed: true, modelId: model };
+  if (anchoredKind !== null && returnedKind !== anchoredKind) return { outcome: attemptedFallback, completed: true, modelId: model };
 
   const handler = handlers.find((h) => h.kind === returnedKind);
-  if (!handler) return { outcome: payload.l1, completed: true, modelId: model };
+  if (!handler) return { outcome: attemptedFallback, completed: true, modelId: model };
 
   const judged = handler.judge(raw, {
     modality: payload.modality,
@@ -144,7 +148,7 @@ export async function executeL2Fallback(
     codes: payload.codes,
   });
 
-  return { outcome: judged ?? payload.l1, completed: true, modelId: model };
+  return { outcome: judged ?? attemptedFallback, completed: true, modelId: model };
 }
 
 export async function runL2Fallback(payload: EscalationPayload, config: LlmConfig, options: L2ExecutionOptions = {}): Promise<ParseOutcome> {
