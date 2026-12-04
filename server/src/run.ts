@@ -5,6 +5,7 @@ import { erpConfigFromEnv } from './erp/config';
 import type { FillExecutor } from './erp/fill-jobs';
 import type { ReconcileExecutor } from './erp/reconcile-job';
 import type { ParseExecutor } from './parse/executor';
+import { llmConfigFromEnv, type LlmConfig } from './parse/llm-config';
 import { resolveLegacyHome } from './legacy/read';
 import { readCredentialKey } from './erp/credential-vault';
 import { readMaintenanceToken } from './maintenance-control';
@@ -40,13 +41,14 @@ const LOCAL_EXECUTOR = {
 // Where ERP jobs run. Absent, they run in each task owner's paired 本地执行器 (`erp/remote-executor.ts`), which is the
 // only choice the production entry has: the CDP executor is passed in by the development and e2e entries alone, so it
 // never reaches a bundle users run (`production-entry.test.ts`).
-export type RunOverrides = { erpExecutor?: FillExecutor; reconcileExecutor?: ReconcileExecutor; parser?: ParseExecutor };
+export type RunOverrides = { erpExecutor?: FillExecutor; reconcileExecutor?: ReconcileExecutor; parser?: ParseExecutor; llmConfig?: LlmConfig | null };
 
-export async function run({ erpExecutor, reconcileExecutor, parser }: RunOverrides = {}): Promise<void> {
+export async function run({ erpExecutor, reconcileExecutor, parser, llmConfig }: RunOverrides = {}): Promise<void> {
   const dataDir = resolveDataDir();
   const port = Number(process.env['BAOX_PORT'] ?? DEFAULT_PORT);
   try {
     const erpConfig = erpConfigFromEnv();
+    const resolvedLlmConfig = llmConfig !== undefined ? llmConfig : llmConfigFromEnv();
     const maintenanceTokenFile = process.env['BAOX_MAINTENANCE_TOKEN_FILE'];
     const maintenanceSocketPath = process.env['BAOX_MAINTENANCE_SOCKET_PATH'];
     const credentialKeyFile = process.env['BAOX_ERP_CREDENTIAL_KEY_FILE'];
@@ -58,6 +60,7 @@ export async function run({ erpExecutor, reconcileExecutor, parser }: RunOverrid
       ...(erpExecutor ? { erpExecutor } : {}),
       ...(reconcileExecutor ? { reconcileExecutor } : {}),
       ...(parser ? { parser } : {}),
+      llmConfig: resolvedLlmConfig,
       erpConfig,
       publicOrigin: process.env['BAOX_PUBLIC_ORIGIN'] ?? null,
       localExecutor: LOCAL_EXECUTOR,

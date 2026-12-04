@@ -106,6 +106,17 @@ const RIDE_ITINERARY: KindSpec = {
   slots: SLOTS.ride_itinerary,
   categoryLabel: noCategory,
   event: noEvent,
+  check(values) {
+    if (values['itineraryTotal'] !== undefined && (slotCents(values['itineraryTotal']) ?? 0) <= 0) {
+      return '行程单合计应大于 0。';
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (/^segments\[\d+\]\.amount$/.test(key) && (slotCents(value) ?? 0) <= 0) {
+        return '行程金额应大于 0。';
+      }
+    }
+    return null;
+  },
 };
 
 export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
@@ -149,7 +160,18 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
   rail_ticket: RAIL_TICKET,
   ride_itinerary: RIDE_ITINERARY,
   // A folio forms no event of its own: `hotel-stay.ts` pairs it with its hotel invoice for the stay dates.
-  hotel_folio: { kind: 'hotel_folio', label: '酒店结账单', role: 'reference', slots: SLOTS.hotel_folio, categoryLabel: () => CATEGORIES.accommodation.label, event: noEvent },
+  hotel_folio: {
+    kind: 'hotel_folio',
+    label: '酒店结账单',
+    role: 'reference',
+    slots: SLOTS.hotel_folio,
+    categoryLabel: () => CATEGORIES.accommodation.label,
+    event: noEvent,
+    check({ checkIn, checkOut }) {
+      if (checkIn && checkOut && checkOut < checkIn) return `离店日期 ${checkOut} 不能早于入住日期 ${checkIn}。`;
+      return null;
+    },
+  },
   dining_receipt: { kind: 'dining_receipt', label: '餐饮小票', role: 'reference', slots: SLOTS.dining_receipt, categoryLabel: () => CATEGORIES.hospitality.label, event: noEvent },
   taxi_receipt: {
     kind: 'taxi_receipt',

@@ -51,4 +51,17 @@ describe('factsOf', () => {
     const facts = factsOf({ kind: 'vat_invoice', layout: null, candidates: [c('totalAmount', '10.00', 'user'), c('invoiceNumber', '7', 'user')] });
     expect(facts).toEqual({ values: { totalAmount: '10.00', invoiceNumber: '7' }, sources: { totalAmount: 'user', invoiceNumber: 'user' }, origins: { totalAmount: 'other', invoiceNumber: 'other' }, conflicts: [] });
   });
+
+  it('classifies model:* candidates with origin `model` and prefers them over QR (`other`) without raising a conflict', () => {
+    const MODEL = 'model:vision/qwen-vl-max';
+    const facts = factsOf({
+      kind: 'vat_invoice',
+      layout: 'einvoice',
+      candidates: [c('totalAmount', '99.00', QR), c('totalAmount', '32.50', MODEL), c('issueDate', '2026-08-18', QR)],
+    });
+    expect(facts.values).toEqual({ totalAmount: '32.50', issueDate: '2026-08-18' });
+    expect(facts.sources).toEqual({ totalAmount: MODEL, issueDate: QR });
+    expect(facts.origins).toEqual({ totalAmount: 'model', issueDate: 'other' });
+    expect(facts.conflicts).toEqual([]);
+  });
 });

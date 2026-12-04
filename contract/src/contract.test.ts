@@ -4,7 +4,7 @@ import { CREATE_TASK_ERRORS, CreateTaskInputSchema, PENDING_ANSWER_ERRORS, isRea
 import { STAGE_DEFAULT_PAGE, pageAllowed, stageReached, type TaskStage } from './stage';
 import { UrlSchema } from './primitives';
 import { CHANNEL_ERRORS, PAIRING_ERRORS, PAIRING_STATUS_LABELS, executorVersionRefusal } from './channel';
-import { CONFIRMATION_NO_COLUMN, CONFIRMATION_TABLE_COLUMNS, ERP_STEPS, ERP_SAVED_OUTCOME_NOTICE } from './snapshot';
+import { CANDIDATE_SOURCE_PATTERN, CONFIRMATION_NO_COLUMN, CONFIRMATION_TABLE_COLUMNS, ERP_SAVED_OUTCOME_NOTICE, ERP_STEPS, FieldCandidateSchema, isModelSource } from './snapshot';
 import { KERNEL_PHASES } from './stage';
 
 describe('整单确认表', () => {
@@ -126,5 +126,59 @@ describe('本地执行器版本太旧的拒绝文案', () => {
     }
     expect(PAIRING_ERRORS.notPaired).toContain('本地执行器');
     expect(CHANNEL_ERRORS.badMessage).toContain('本地执行器');
+  });
+});
+
+describe('字段候选来源（CANDIDATE_SOURCE_PATTERN / isModelSource）', () => {
+  const candidate = (source: string) => ({
+    key: 'checkIn',
+    label: '入住日期',
+    value: '2026-08-09',
+    source,
+    parserVersion: '1',
+    evidence: 'explicit' as const,
+    editClass: 'fact_correctable' as const,
+  });
+
+  test('接受 rule:*、model:(text|vision)/<modelId> 和 user，拒绝非法来源', () => {
+    const valid = [
+      'rule:vat_invoice/einvoice',
+      'rule:taxi_receipt/machine_printed.year_from_suffix',
+      'user',
+      'model:text/qwen-plus',
+      'model:vision/qwen-vl-max',
+      'model:text/deepseek-ai/DeepSeek-V3:latest',
+      'model:vision/gemini-2.5-flash@2026-01',
+    ];
+    for (const source of valid) {
+      expect(CANDIDATE_SOURCE_PATTERN.test(source), source).toBe(true);
+      expect(FieldCandidateSchema.safeParse(candidate(source)).success, source).toBe(true);
+    }
+
+    const invalid = [
+      '',
+      'model:',
+      'model:text/',
+      'model:vision/',
+      'model:audio/whisper-1',
+      'model:text/bad space',
+      'model:unknown/gpt-4o',
+      'rule:bad',
+      'ai:gpt-4o',
+    ];
+    for (const source of invalid) {
+      expect(CANDIDATE_SOURCE_PATTERN.test(source), source).toBe(false);
+      expect(FieldCandidateSchema.safeParse(candidate(source)).success, source).toBe(false);
+    }
+  });
+
+  test('isModelSource 只对合法 model:* 来源返回 true', () => {
+    expect(isModelSource('model:text/qwen-plus')).toBe(true);
+    expect(isModelSource('model:vision/qwen-vl-max')).toBe(true);
+    expect(isModelSource('model:text/org/model:v1')).toBe(true);
+    expect(isModelSource('rule:hotel_folio/labelled')).toBe(false);
+    expect(isModelSource('user')).toBe(false);
+    expect(isModelSource('model:text/')).toBe(false);
+    expect(isModelSource('model:audio/foo')).toBe(false);
   });
 });

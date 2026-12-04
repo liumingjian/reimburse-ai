@@ -67,10 +67,13 @@ export type MaterialKind = z.infer<typeof MaterialKindSchema>;
 // A layout name inside its kind, e.g. `einvoice`, `12306`, `amap`.
 export const LAYOUT_NAME_PATTERN = /^[a-z0-9][a-z0-9_]*$/;
 
-// Candidate source (ADR-0017): `rule:<kind>/<layout>` from a layout parser, optionally `.<derivation>` for a derived
-// value (`rule:taxi_receipt/machine_printed.year_from_suffix`), or `user` for manual fill. The e-invoice QR code is
-// its own source, `rule:vat_invoice/einvoice_qr`.
-export const CANDIDATE_SOURCE_PATTERN = /^(?:rule:[a-z][a-z0-9_]*\/[a-z0-9][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?|user)$/;
+// Candidate source (ADR-0017, amended by ADR-0044): `rule:<kind>/<layout>` from a layout parser, optionally
+// `.<derivation>` for a derived value (`rule:taxi_receipt/machine_printed.year_from_suffix`),
+// `model:(text|vision)/<modelId>` from L2 fallback, or `user` for manual fill. The e-invoice QR code is its own
+// source, `rule:vat_invoice/einvoice_qr`.
+export const MODEL_SOURCE_PATTERN = /^model:(?:text|vision)\/[A-Za-z0-9._:@/-]+$/;
+export const CANDIDATE_SOURCE_PATTERN = /^(?:rule:[a-z][a-z0-9_]*\/[a-z0-9][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?|model:(?:text|vision)\/[A-Za-z0-9._:@/-]+|user)$/;
+export const isModelSource = (source: string): boolean => MODEL_SOURCE_PATTERN.test(source);
 
 // Edit classes (ADR-0017): `fact_locked` is a 票面事实 (face fact) from a PDF text layer or QR code and refuses edits;
 // `fact_correctable` comes from OCR or manual fill and is re-checked on correction, never back-calculated;

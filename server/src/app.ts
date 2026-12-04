@@ -23,6 +23,7 @@ import { createRemoteExecutor } from './erp/remote-executor';
 import { hasUnfinishedErpJobs, recoverErpJobs } from './erp/recovery';
 import { workerExecutor, type ParseExecutor } from './parse/executor';
 import { createParseJobs, type ParseJobs } from './parse/jobs';
+import type { LlmConfig } from './parse/llm-config';
 import { createBookService, type BookService } from './books';
 import { mountProjectImportRoutes } from './project-import';
 import { createExecutorHub, realTimer, type ExecutorHub, type Schedule } from './channel/channel';
@@ -63,6 +64,8 @@ export type AppOptions = {
   erpConfig?: ErpConfig;
   // Where the parser job parses; the server's one worker_thread by default. Tests inject inline or gated executors.
   parser?: ParseExecutor;
+  // Optional OpenAI-compatible endpoint settings for L2 模型兜底 (`parse/llm-config.ts`); null disables L2 cleanly.
+  llmConfig?: LlmConfig | null;
   // Kept as the test seam for ERP pre-import validation. Local project-book intake no longer queries this catalog.
   // The legacy `~/.baox` read once when the first admin is created (ADR-0018). null (default) imports nothing;
   // `main.ts` passes `$BAOX_HOME` or `~/.baox`.
@@ -92,7 +95,7 @@ type SnapshotListener = (snapshot: TaskSnapshot) => void;
 
 const failure = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 503, code: string, message: string) => c.json({ error: { code, message } }, status);
 
-export function createApp({ db, dataDir, webDist = null, now = () => new Date(), erpLease = createInMemoryErpLease(), erpExecutor, reconcileExecutor, erpConfig = DEFAULT_ERP_CONFIG, parser, legacyHome = null, publicOrigin = null, localExecutor = null, schedule = realTimer, erpCredentialKey = null, autoRerun = RECEIPT_INVOICE_NO !== null }: AppOptions): App {
+export function createApp({ db, dataDir, webDist = null, now = () => new Date(), erpLease = createInMemoryErpLease(), erpExecutor, reconcileExecutor, erpConfig = DEFAULT_ERP_CONFIG, parser, llmConfig = null, legacyHome = null, publicOrigin = null, localExecutor = null, schedule = realTimer, erpCredentialKey = null, autoRerun = RECEIPT_INVOICE_NO !== null }: AppOptions): App {
   const maintenance = createMaintenanceGate(db);
   // Session lookups usually write a sliding expiry or remove an expired row. Give those narrow housekeeping writes
   // their own admission so a read route cannot cross an admitted maintenance boundary.
@@ -180,7 +183,7 @@ export function createApp({ db, dataDir, webDist = null, now = () => new Date(),
     }
   }
   const tasksOf = (c: Context<AppEnv>) => serviceFor(accountOf(c).accountId);
-  const parseJobs = createParseJobs(serviceFor, () => parseBacklogOfAllAccounts(db, dataDir), parser ?? workerExecutor(), () => maintenance.enter('background'));
+  const parseJobs = createParseJobs(serviceFor, () => parseBacklogOfAllAccounts(db, dataDir), parser ?? workerExecutor({ llmConfig }), () => maintenance.enter('background'));
   jobs = parseJobs;
   maintenance.onOpen(() => parseJobs.resumeAll());
   // Startup recovery runs before the server accepts requests. A failed recovery leaves the durable gate unusable

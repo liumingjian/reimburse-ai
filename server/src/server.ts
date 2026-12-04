@@ -6,6 +6,7 @@ import type { ErpConfig } from './erp/config';
 import type { FillExecutor } from './erp/fill-jobs';
 import type { ReconcileExecutor } from './erp/reconcile-job';
 import type { ParseExecutor } from './parse/executor';
+import type { LlmConfig } from './parse/llm-config';
 import { acquireDataDirLock, databasePath, ensureDataDir } from './data-dir';
 import { openDatabase, type Db } from './db/database';
 import { attachExecutorHub } from './channel/websocket';
@@ -27,6 +28,7 @@ export type StartOptions = {
   erpExecutor?: FillExecutor;
   reconcileExecutor?: ReconcileExecutor;
   parser?: ParseExecutor;
+  llmConfig?: LlmConfig | null;
   erpConfig?: ErpConfig;
   // `BAOX_PUBLIC_ORIGIN` as written, e.g. `http://10.250.0.222:8888`; absent or empty serves 127.0.0.1 only. An origin
   // this refuses (`public-origin.ts`) stops the server before it listens.
@@ -42,7 +44,7 @@ export type StartOptions = {
 
 export type RunningServer = { url: string; port: number; maintenanceSocketPath: string | null; close: () => Promise<void> };
 
-export async function startServer({ dataDir, port, webDist = null, legacyHome = null, erpExecutor, reconcileExecutor, parser, erpConfig, publicOrigin = null, localExecutor = null, maintenanceToken = null, maintenanceSocketPath = null, erpCredentialKey = null }: StartOptions): Promise<RunningServer> {
+export async function startServer({ dataDir, port, webDist = null, legacyHome = null, erpExecutor, reconcileExecutor, parser, llmConfig = null, erpConfig, publicOrigin = null, localExecutor = null, maintenanceToken = null, maintenanceSocketPath = null, erpCredentialKey = null }: StartOptions): Promise<RunningServer> {
   // First, so a misconfigured address never gets as far as the data directory lock.
   const served = publicOrigin ? parsePublicOrigin(publicOrigin) : null;
   ensureDataDir(dataDir);
@@ -54,7 +56,7 @@ export async function startServer({ dataDir, port, webDist = null, legacyHome = 
     release();
     throw error;
   }
-  const app = createApp({ db, dataDir, webDist, legacyHome, publicOrigin: served, localExecutor, erpCredentialKey, ...(erpExecutor ? { erpExecutor } : {}), ...(reconcileExecutor ? { reconcileExecutor } : {}), ...(parser ? { parser } : {}), ...(erpConfig ? { erpConfig } : {}) });
+  const app = createApp({ db, dataDir, webDist, legacyHome, publicOrigin: served, localExecutor, erpCredentialKey, llmConfig, ...(erpExecutor ? { erpExecutor } : {}), ...(reconcileExecutor ? { reconcileExecutor } : {}), ...(parser ? { parser } : {}), ...(erpConfig ? { erpConfig } : {}) });
   let control: MaintenanceControl | null = null;
   let server: ReturnType<typeof serve> | null = null;
   let info: AddressInfo | null = null;
