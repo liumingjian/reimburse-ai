@@ -182,6 +182,11 @@ export function createParseJobs(
             try {
               const l2 = await runL2Detailed(escalation, activeLlm, { signal: shutdown.signal });
               if (closed) return;
+              if (!l2.completed && l2.failureReason) {
+                console.warn(
+                  `[baox:llm] background L2 degraded (material=${materialId}, modality=${escalation.modality}, model=${modelId}, reason=${l2.failureReason})`,
+                );
+              }
               if (l2.completed && l2.modelId && llmCache) {
                 await llmCache.put({
                   blobSha256,

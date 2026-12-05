@@ -662,6 +662,9 @@ export function createTaskService(db: Db, dataDir: string, accountId: string, { 
       // Bypass cache on read; call external L2 afresh outside any DB transaction.
       const l2 = await runL2Detailed(l1Result.escalation, llmConfig);
       if (!l2.completed || !l2.modelId) {
+        console.warn(
+          `[baox:llm] reparse failed (material=${materialId}, modality=${l1Result.escalation.modality}, model=${l2.modelId ?? 'none'}, reason=${l2.failureReason ?? 'unknown'})`,
+        );
         throw new ActionRefusedError({ code: 'ai_reparse_failed', message: REPARSE_MATERIAL_ERRORS.failed }, await snapshot(taskId));
       }
 
