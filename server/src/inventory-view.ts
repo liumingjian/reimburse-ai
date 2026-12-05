@@ -874,7 +874,7 @@ export function inventoryView(
         [{ key: 'date', label: '实际用餐日期', required: true, format: 'date', placeholder: 'YYYY-MM-DD' }],
         { confirmNoneLabel: '确认没有小票' },
       );
-      const itemAnswers = priorAnswer ? new Map([...answers, [proposed.itemId, priorAnswer]]) : answers;
+      const itemAnswers = priorAnswer ? new Map([[proposed.itemId, priorAnswer]]) : answers;
       const item = settle(proposed, itemAnswers);
       if (!fieldAnswer(item.answer).date) item.answer = { ...fieldAnswer(item.answer), date: draft.date };
       if (receiptByInvoice.has(material.materialId)) {

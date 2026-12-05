@@ -10,6 +10,7 @@ const KIND = 'vat_invoice';
 const NAME = 'einvoice';
 const VERSION = '5';
 const SOURCE = ruleSource(KIND, NAME);
+const TAX_EXEMPT_SOURCE = ruleSource(KIND, `${NAME}.tax_exempt`);
 export const QR_SOURCE = ruleSource(KIND, 'einvoice_qr');
 
 // Hard anchors. Text is NFKC-normalised, so the face's full-width `（）：` read as `():`.
@@ -187,18 +188,31 @@ function table(doc: ParseDoc): { items: Row[]; total: Row | null } {
     return keys.length > 0 && keys.every((k) => k === 'name' || k === 'spec') && entry.name.length > 0 && below > 0 && below <= item.height * WRAP_PITCH;
   };
   const items: Row[] = [];
+  let lastHeaders: Column[] = [];
   for (let page = 1; page <= doc.pageCount; page += 1) {
     const pageRows = joinedRows(doc, page, ROW_TOLERANCE);
     const headerAt = pageRows.findIndex((row) => matchSpan([row], HEADER_CELL) !== null);
-    if (headerAt < 0) continue;
+    if (headerAt < 0) {
+      // If a continuation page prints the final 合计 row without repeating 项目名称, reuse the prior page's columns
+      // solely to read 合计 (never adopting unheaded body text as item rows).
+      if (lastHeaders.length === 0) continue;
+      for (const row of pageRows) {
+        const entry = toRow(lastHeaders, row);
+        if (entry.name === '合计') return { items, total: entry };
+      }
+      continue;
+    }
     const headers = columns(pageRows[headerAt]?.observations ?? []);
+    lastHeaders = headers;
     let canWrap = false;
     for (const row of pageRows.slice(headerAt + 1)) {
       const entry = toRow(headers, row);
       if (entry.name === '合计') return { items, total: entry };
+      // A multi-page 数电票 prints 小计 on intermediate pages AND directly above 合计 on the final page: stop wrapping
+      // onto the previous item, but keep scanning the page so a grand 合计 directly below 小计 is still read.
       if (entry.name === '小计') {
         canWrap = false;
-        break;
+        continue;
       }
       if (ITEM_ROW.test(entry.name)) {
         items.push(entry);
@@ -278,7 +292,8 @@ function partyNames(lines: readonly JoinedRow[]): PartyName[] {
 
 function parties(doc: ParseDoc, lines: readonly JoinedRow[]) {
   const names = partyNames(lines);
-  const ids = doc.observations.filter((o) => TAX_ID.test(compact(o.text)));
+  // Scope tax IDs to Page 1 (same page as `lines`) so an 18-char ID on a continuation page can never hijack Page 1 parties.
+  const ids = doc.observations.filter((o) => o.page === 1 && TAX_ID.test(compact(o.text)));
   // The tax id printed nearest below a party's 名称 line belongs to that party.
   const idOf = (name: PartyName) =>
     ids.filter((o) => o.y < name.y && name.y - o.y < 60).sort((a, b) => Math.abs(a.x - name.x) + (name.y - a.y) - (Math.abs(b.x - name.x) + (name.y - b.y)))[0];
@@ -286,10 +301,10 @@ function parties(doc: ParseDoc, lines: readonly JoinedRow[]) {
   return names.length === 2 ? { buyer: party(names[0]), seller: party(names[1]) } : { buyer: null, seller: null };
 }
 
-// 全电 QR payload: `01,<发票类型>,<发票代码>,<发票号码>,<金额>,<开票日期 YYYYMMDD>,<校验码>,<CRC>`; for a 全电发票
+// 全电 QR payload: `01,<发票类型>,<发票代码>,<发票号码>,<金额>,<开票日期 YYYYMMDD|YYYY-MM-DD>,<校验码>,<CRC>`; for a 全电发票
 // the amount is the 价税合计.
 export function readQr(payload: string): Record<string, string> | null {
-  const match = /^01,(\d{2}),[^,]*,(\d{20}),(\d+(?:\.\d{1,2})?),(\d{4})(\d{2})(\d{2}),/.exec(payload.trim());
+  const match = /^01,(\d{2}),[^,]*,(\d{20}),(\d+(?:\.\d{1,2})?),(\d{4})-?(\d{2})-?(\d{2}),/.exec(payload.trim());
   if (!match) return null;
   const amount = cents(Number(match[3]).toFixed(2));
   const values: Record<string, string> = { invoiceNumber: match[2] ?? '', issueDate: `${match[4]}-${match[5]}-${match[6]}` };
@@ -349,8 +364,22 @@ export const einvoice: Layout = {
   parse(doc) {
     const candidates: Candidate[] = [];
     const findings: Finding[] = [];
-    const add = (key: string, value: string | null | undefined, evidence: readonly TextObservation[], kind: Candidate['evidence'] = 'explicit') => {
-      if (value) candidates.push({ key, value, source: SOURCE, parserVersion: VERSION, evidence: kind, refs: ref(evidence) });
+    const add = (
+      key: string,
+      value: string | null | undefined,
+      observations: readonly TextObservation[],
+      meta: { source?: string; evidence?: Candidate['evidence'] } = {},
+    ) => {
+      if (value) {
+        candidates.push({
+          key,
+          value,
+          source: meta.source ?? SOURCE,
+          parserVersion: VERSION,
+          evidence: meta.evidence ?? 'explicit',
+          refs: ref(observations),
+        });
+      }
     };
 
     // Title, 发票号码 and 开票日期 read from row spans: a letter-spaced title, or a label and its value drawn as
@@ -381,13 +410,13 @@ export const einvoice: Layout = {
     const explicitPriced = items.find((row) => explicitVatItemCategory(row.name) !== null);
     const priced = explicitPriced ?? items.find((row) => (cents(cell(row.cells['net'])) ?? 0) > 0) ?? items[0];
     if (priced) add('itemName', visible(priced.cells['name']), priced.cells['name'] ?? []);
-    // Surface additional item rows included in the 合计 total as an advisory note. On explicit-category invoices this
-    // names any non-explicit fee row beside the main service (#201); on default-hospitality invoices it names distinct
-    // positive item rows while ignoring negative discount rows of the same item.
+    // Surface additional positive item rows included in the 合计 total as an advisory note (deduplicated and ignoring
+    // negative discount rows in both explicit-category and default-hospitality branches).
+    const isNonDiscount = (row: Row) => (cents(cell(row.cells['net'])) ?? 0) >= 0;
     const bundled = explicitPriced
-      ? items.filter((row) => explicitVatItemCategory(row.name) === null).map((row) => visible(row.cells['name'])).filter(Boolean)
+      ? [...new Set(items.filter((row) => explicitVatItemCategory(row.name) === null && isNonDiscount(row)).map((row) => visible(row.cells['name'])).filter(Boolean))]
       : priced
-        ? [...new Set(items.filter((row) => row !== priced && row.name !== priced.name && (cents(cell(row.cells['net'])) ?? 0) >= 0).map((row) => visible(row.cells['name'])).filter(Boolean))]
+        ? [...new Set(items.filter((row) => row !== priced && row.name !== priced.name && isNonDiscount(row)).map((row) => visible(row.cells['name'])).filter(Boolean))]
         : [];
     if (priced && bundled.length > 0) {
       findings.push({ kind: 'advisory', code: 'bundled_items', message: `这张发票还开了：${bundled.join('、')}，价税合计把它们一起算了。` });
@@ -398,7 +427,9 @@ export const einvoice: Layout = {
     const taxParsed = taxCents(taxCell);
     const tax = taxParsed?.value ?? null;
     if (net !== null && netCell) add('netAmount', money(net), netCell);
-    if (taxParsed && taxCell) add('taxAmount', money(taxParsed.value), taxCell, taxParsed.exempt ? 'derived' : 'explicit');
+    if (taxParsed && taxCell) {
+      add('taxAmount', money(taxParsed.value), taxCell, taxParsed.exempt ? { source: TAX_EXEMPT_SOURCE, evidence: 'derived' } : undefined);
+    }
 
     const grossAt = grossAmount(allLines);
     const gross = grossAt?.value ?? null;

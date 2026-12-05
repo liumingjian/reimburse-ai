@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { KINDS } from '../../kind-policy';
 import { compact, joinedRows, matchSpan, type ParseDoc, type TextObservation } from '../doc';
 import { dispatch } from '../dispatch';
+import { factsOf } from '../facts';
 import { caseDoc } from '../testing/snapshot-cases';
 import { einvoice, QR_SOURCE, readQr } from './einvoice';
 import { LAYOUTS } from '.';
@@ -175,9 +176,10 @@ describe('vat_invoice/einvoice', () => {
     expect(einvoice.recognise(caseDoc('fixture-m06-caocao-itinerary'))).toBe(false);
   });
 
-  it('reads a 全电 QR payload; anything else is not one', () => {
+  it('reads a 全电 QR payload (both compact and hyphenated dates); anything else is not one', () => {
     expect(readQr(AMAP_QR)).toEqual({ invoiceNumber: '26312000000101557402', issueDate: '2026-08-13', totalAmount: '69.19', invoiceType: '普票' });
     expect(readQr('01,31,,26312000000098127734,3640,20260822,,X')).toMatchObject({ totalAmount: '3640.00', invoiceType: '专票' });
+    expect(readQr('01,32,,26117000000000003872,387.24,2026-10-13,,')).toEqual({ invoiceNumber: '26117000000000003872', issueDate: '2026-10-13', totalAmount: '387.24', invoiceType: '普票' });
     expect(readQr('https://example.com/not-an-invoice')).toBeNull();
   });
 
@@ -279,39 +281,21 @@ describe('vat_invoice/einvoice', () => {
   // ADR-0045 parser regressions: split overlapping `税率 征收率` + `/` header, 3+ line wrapped 项目名称,
   // bundled fee before an explicit ride row, multi-page 数电票 totals/tables, and tax-exempt `***` tax cells.
   it('handles split overlapping rate headers, single-word rate headers, and 3-line wrapped item names without corrupting amounts', () => {
-    const doc = boxDoc([
-      ['电子发票(普通发票)', 192.9, 357, 200.9],
-      ['发票号码:26117000000000006190', 438, 357, 134],
-      ['开票日期:2026年10月30日', 438, 340, 107],
-      ['名称:某某科技(北京)有限公司', 32.6, 293, 140],
-      ['名称:北京某某科技有限公司', 317.5, 293, 114],
-      ['项目名称', 45.4, 238, 36], ['规格型号', 119.4, 238, 36], ['单', 189.9, 238, 9], ['位', 207.9, 238, 9],
-      ['数', 263.6, 238, 9], ['量', 281.6, 238, 9], ['单', 334.5, 238, 9], ['价', 352.5, 238, 9],
-      ['金', 406.8, 238, 9], ['额', 424.8, 238, 9], ['税率 征收率', 446.5, 238, 49.5], ['/', 464.5, 238, 4.5],
-      ['税', 551.3, 238, 9], ['额', 569.3, 238, 9],
-      ['*酒*习酒 君品酱香型白', 14, 227, 94.5], ['瓶', 198.5, 227, 9], ['1', 285.5, 227, 4.5], ['756.64', 333, 227, 27], ['756.64', 407, 227, 27], ['13%', 465, 227, 13.5], ['98.36', 555.5, 227, 22.5],
-      ['酒53度500ml(1瓶配1个', 14, 215, 94.5],
-      ['礼袋)', 14, 203, 27],
-      ['*酒*习酒 君品酱香型白', 14, 191, 94.5], ['-208.85', 402.5, 191, 31.5], ['13%', 465, 191, 13.5], ['-27.15', 551, 191, 27],
-      ['酒53度500ml(1瓶配1个', 14, 179, 94.5],
-      ['礼袋)', 14, 167, 27],
-      ['合', 58.1, 128, 9], ['计', 103.5, 128, 9], ['¥547.79', 402.5, 129, 31.5], ['¥71.21', 551, 129, 27],
-      ['价税合计(大写)', 47.9, 109, 72], ['陆佰壹拾玖圆整', 180, 111, 63], ['(小写)', 406.8, 109, 36], ['¥619.00', 443, 110, 38.5],
-    ]);
+    const doc = caseDoc('einvoice-split-rate-header-3line-wrap');
     const out = dispatch(doc, LAYOUTS);
     if (out.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(out)}`);
     expect(out.missing).toEqual([]);
     expect(out.findings.filter((f) => f.kind === 'validation')).toEqual([]);
     expect(out.findings.filter((f) => f.code === 'bundled_items')).toEqual([]);
-    const vals = Object.fromEntries(out.candidates.map((c) => [c.key, c.value]));
+    const vals = factsOf(out).values;
     expect(vals).toMatchObject({
-      itemName: '*酒*习酒君品酱香型白酒53度500ml(1瓶配1个礼袋)',
+      itemName: '*酒*习酒君品酱香型白酒53度500ml（1瓶配1个礼袋）',
       netAmount: '547.79',
       taxAmount: '71.21',
       totalAmount: '619.00',
     });
 
-    // Single-word fallback rate header (`税率`) works too, and glyph-by-glyph `税率/征收率` still matches the full span.
+    // Single-word fallback rate header (`税率`) works too without regressing full-span glyph-by-glyph `税率/征收率`.
     const singleWordRate = {
       ...doc,
       observations: doc.observations
@@ -323,7 +307,7 @@ describe('vat_invoice/einvoice', () => {
     if (singleOut.outcome === 'recognised') expect(singleOut.findings.filter((f) => f.kind === 'validation')).toEqual([]);
   });
 
-  it('prefers an explicit transport/accommodation row even when a bundled fee row is printed first', () => {
+  it('prefers an explicit transport/accommodation row even when a discounted bundled fee row is printed first', () => {
     const doc = boxDoc([
       ['电子发票(普通发票)', 200, 760, 120],
       ['发票号码:26312000000104412881', 420, 760, 150],
@@ -331,52 +315,51 @@ describe('vat_invoice/einvoice', () => {
       ['名称:某某科技(上海)有限公司', 40, 720, 120],
       ['名称:某某出行服务(上海)有限公司', 320, 720, 140],
       ['项目名称', 60, 690, 36], ['金额', 400, 690, 18], ['税率/征收率', 450, 690, 49], ['税额', 555, 690, 18],
-      ['*经纪代理服务*平台服务费', 13, 675, 110], ['5.83', 400, 675, 22], ['6%', 467, 675, 14], ['0.35', 555, 675, 18],
-      ['*运输服务*客运服务费', 13, 655, 99], ['41.55', 400, 655, 27], ['3%', 467, 655, 14], ['1.25', 555, 655, 18],
-      ['合计', 60, 630, 18], ['¥47.38', 395, 630, 36], ['¥1.60', 550, 630, 27],
-      ['价税合计(大写)', 40, 610, 72], ['(小写)', 400, 610, 36], ['¥48.98', 440, 610, 36],
+      ['*经纪代理服务*平台服务费', 13, 675, 110], ['6.83', 400, 675, 22], ['6%', 467, 675, 14], ['0.41', 555, 675, 18],
+      ['*经纪代理服务*平台服务费', 13, 660, 110], ['-1.00', 400, 660, 22], ['6%', 467, 660, 14], ['-0.06', 555, 660, 18],
+      ['*运输服务*客运服务费', 13, 645, 99], ['41.55', 400, 645, 27], ['3%', 467, 645, 14], ['1.25', 555, 645, 18],
+      ['合计', 60, 620, 18], ['¥47.38', 395, 620, 36], ['¥1.60', 550, 620, 27],
+      ['价税合计(大写)', 40, 600, 72], ['(小写)', 400, 600, 36], ['¥48.98', 440, 600, 36],
     ]);
     const out = dispatch(doc, LAYOUTS);
     if (out.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(out)}`);
-    const vals = Object.fromEntries(out.candidates.map((c) => [c.key, c.value]));
+    const vals = factsOf(out).values;
     expect(vals['itemName']).toBe('*运输服务*客运服务费');
     expect(KINDS.vat_invoice.categoryLabel(vals)).toBe('市内交通');
-    expect(out.findings).toContainEqual(expect.objectContaining({ kind: 'advisory', code: 'bundled_items' }));
+    expect(out.findings).toContainEqual({
+      kind: 'advisory',
+      code: 'bundled_items',
+      message: '这张发票还开了：*经纪代理服务*平台服务费，价税合计把它们一起算了。',
+    });
   });
 
-  it('reads multi-page 数电票 whose 价税合计（小写） sits on page 2, and tables split across 小计 -> 合计', () => {
+  it('reads multi-page 数电票 (page 2 total, 小计 directly above 合计 on final page, and page-1-scoped tax IDs)', () => {
     const pageObs = (page: number, runs: readonly (readonly [string, number, number, number])[], offset: number): TextObservation[] =>
       runs.map(([text, x, y, width], i) => ({ id: `p${page}.${offset + i + 1}`, page, x, y, width, height: 9, text, raw: text }));
 
-    // Shape 1: Page 1 holds the complete item table + 合计; passenger travel details push 价税合计（小写） onto Page 2.
-    const totalOnPage2: ParseDoc = {
-      mediaType: 'pdf',
-      pageCount: 2,
-      codes: [],
+    // Shape 1: Redacted 2-page passenger invoice with Page 2 价税合计（小写）; also inject a Page 2 18-char ID at the
+    // exact same y as Page 1's buyer/seller to verify `parties()` scopes tax IDs strictly to Page 1.
+    const multiDoc = caseDoc('einvoice-multipage-total-page2');
+    const withPage2DecoyId: ParseDoc = {
+      ...multiDoc,
       observations: [
-        ...pageObs(1, [
-          ['电子发票(普通发票)', 200, 760, 120],
-          ['发票号码:26117000000000009991', 420, 760, 150],
-          ['开票日期:2026年11月02日', 420, 744, 120],
-          ['名称:某某科技(北京)有限公司', 40, 720, 120],
-          ['名称:北京某某出行科技有限公司', 320, 720, 130],
-          ['项目名称', 60, 690, 36], ['金额', 400, 690, 18], ['税率/征收率', 450, 690, 49], ['税额', 555, 690, 18],
-          ['*交通运输服务*客运服务费', 13, 675, 110], ['375.96', 400, 675, 27], ['3%', 467, 675, 14], ['11.28', 555, 675, 22],
-          ['合', 55.5, 621, 9], ['计', 98.6, 621, 9], ['¥375.96', 396.6, 621, 34], ['¥11.28', 548.5, 621, 29],
-        ], 0),
-        ...pageObs(2, [
-          ['合', 55.5, 621, 9], ['计', 98.6, 621, 9], ['¥375.96', 396.6, 621, 34], ['¥11.28', 548.5, 621, 29],
-          ['价税合计(大写)', 36.3, 542, 82], ['(小写)', 396.8, 542, 40], ['¥387.24', 438.8, 542, 34],
-        ], 0),
+        ...multiDoc.observations,
+        { id: 'p2.decoy1', page: 2, x: 58, y: 730, width: 108, height: 9, text: '110101199001019999', raw: '110101199001019999' },
+        { id: 'p2.decoy2', page: 2, x: 342, y: 730, width: 108, height: 9, text: '110101199002028888', raw: '110101199002028888' },
       ],
     };
-    const out1 = dispatch(totalOnPage2, LAYOUTS);
+    const out1 = dispatch(withPage2DecoyId, LAYOUTS);
     if (out1.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(out1)}`);
     expect(out1.missing).toEqual([]);
     expect(out1.findings.filter((f) => f.kind === 'validation')).toEqual([]);
-    expect(out1.candidates.find((c) => c.key === 'totalAmount')).toMatchObject({ value: '387.24', refs: [expect.objectContaining({ page: 2 })] });
+    expect(out1.candidates.find((c) => c.key === 'totalAmount' && c.source === 'rule:vat_invoice/einvoice')).toMatchObject({
+      value: '387.24',
+      refs: [expect.objectContaining({ page: 2 })],
+    });
+    expect(factsOf(out1).values).toMatchObject({ buyerTaxId: '91110100XXXXXXXX0A', sellerTaxId: '91110100YYYYYYYY0B' });
 
-    // Shape 2: Multi-page goods list with 小计 on Page 1 and repeated 项目名称 + 合计 + (小写) on Page 2.
+    // Shape 2: Multi-page goods list where Page 1 ends with 小计, and Page 2 prints repeated 项目名称, remaining items,
+    // its own page 小计, and grand 合计 directly below 小计 (standard Golden Tax Phase IV final-page layout).
     const splitItems: ParseDoc = {
       mediaType: 'pdf',
       pageCount: 2,
@@ -396,7 +379,8 @@ describe('vat_invoice/einvoice', () => {
         ...pageObs(2, [
           ['项目名称', 60, 690, 36], ['金额', 400, 690, 18], ['税率/征收率', 450, 690, 49], ['税额', 555, 690, 18],
           ['*食品*礼盒二', 13, 675, 80], ['200.00', 400, 675, 27], ['13%', 467, 675, 14], ['26.00', 555, 675, 22],
-          ['合', 55.5, 640, 9], ['计', 98.6, 640, 9], ['¥300.00', 396.6, 640, 34], ['¥39.00', 548.5, 640, 29],
+          ['小', 55.5, 650, 9], ['计', 98.6, 650, 9], ['¥200.00', 396.6, 650, 34], ['¥26.00', 548.5, 650, 29],
+          ['合', 55.5, 632, 9], ['计', 98.6, 632, 9], ['¥300.00', 396.6, 632, 34], ['¥39.00', 548.5, 632, 29],
           ['价税合计(大写)', 36.3, 610, 82], ['(小写)', 396.8, 610, 40], ['¥339.00', 438.8, 610, 34],
         ], 0),
       ],
@@ -405,12 +389,11 @@ describe('vat_invoice/einvoice', () => {
     if (out2.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(out2)}`);
     expect(out2.missing).toEqual([]);
     expect(out2.findings.filter((f) => f.kind === 'validation')).toEqual([]);
-    const vals2 = Object.fromEntries(out2.candidates.map((c) => [c.key, c.value]));
-    expect(vals2).toMatchObject({ itemName: '*食品*礼盒一', netAmount: '300.00', taxAmount: '39.00', totalAmount: '339.00' });
+    expect(factsOf(out2).values).toMatchObject({ itemName: '*食品*礼盒一', netAmount: '300.00', taxAmount: '39.00', totalAmount: '339.00' });
     expect(out2.findings).toContainEqual(expect.objectContaining({ kind: 'advisory', code: 'bundled_items' }));
   });
 
-  it('reads tax-exempt *** tax cells as 0.00 while still enforcing exact-cent conservation', () => {
+  it('reads tax-exempt *** tax cells as 0.00 with derived rule source while still enforcing exact-cent conservation', () => {
     const exempt = (gross: string) =>
       boxDoc([
         ['电子发票(普通发票)', 200, 760, 120],
@@ -428,7 +411,12 @@ describe('vat_invoice/einvoice', () => {
     if (ok.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(ok)}`);
     expect(ok.missing).toEqual([]);
     expect(ok.findings.filter((f) => f.kind === 'validation')).toEqual([]);
-    expect(ok.candidates.find((c) => c.key === 'taxAmount')).toMatchObject({ value: '0.00', evidence: 'derived' });
+    expect(ok.candidates.find((c) => c.key === 'taxAmount')).toMatchObject({
+      value: '0.00',
+      source: 'rule:vat_invoice/einvoice.tax_exempt',
+      evidence: 'derived',
+    });
+    expect(factsOf(ok).origins['taxAmount']).toBe('derived');
 
     const broken = dispatch(exempt('¥126.00'), LAYOUTS);
     expect(broken).toMatchObject({

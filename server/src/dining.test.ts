@@ -278,6 +278,23 @@ describe('dining invoice evidence', () => {
     expect(byFileName(done, invoice.fileName).status).toBe('ok');
   });
 
+  it('manual_fill date on dining_amount_mismatch survives excluding the mismatched receipt and detects late receipt date conflict', async () => {
+    const scene = await scenario(server).at('pending', { materials: ['m11', wrongSlip] });
+    const invoice = byFileName(scene.reached, sample('m11').name);
+    const slip = byFileName(scene.reached, wrongSlip.name);
+    const filled = await scene.accept('answer-pending', { itemId: `dining_amount_mismatch.${invoice.materialId}`, answer: { choice: 'manual_fill', date: '2026-08-01' } });
+    expect(filled.lines[0]?.date).toBe('2026-08-01');
+    // Excluding the unrelated mismatched receipt transitions to dining_receipt_missing while keeping the manual date.
+    const kept = await scene.accept('answer-pending', { itemId: `dining_invoice_missing.${slip.materialId}`, answer: { choice: 'exclude' } });
+    expect(kept.stage).toBe('project');
+    expect(kept.lines[0]?.date).toBe('2026-08-01');
+    // Uploading a matching receipt with a different date later still surfaces dining_date_conflict.
+    await scene.accept('reopen-upload');
+    await api(() => scene.client).upload(scene.task.taskId, [sample('m13')]);
+    const late = await scene.run('start-inventory');
+    expect(late.pendingItems).toContainEqual(expect.objectContaining({ itemId: expect.stringMatching(/^dining_date_conflict\./), status: 'open' }));
+  });
+
   it('routes non-dining default-hospitality VAT invoices (m12) straight to 招待费 without requiring a 餐饮小票 (ADR-0045)', async () => {
     const solo = await scenario(server).at('project', { materials: ['m12'] });
     const supplies = byFileName(solo.reached, sample('m12').name);
