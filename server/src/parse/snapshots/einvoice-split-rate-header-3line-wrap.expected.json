@@ -1,0 +1,22 @@
+{
+  "about": "ADR-0045 QA regression: Beijing 数电票 (*酒*) with split overlapping `税率 征收率` + `/` header, 3-line wrapped 项目名称, negative discount row, and non-allowlist tax class defaulting to 招待费.",
+  "outcome": "recognised",
+  "layout": "vat_invoice/einvoice",
+  "missing": [],
+  "findings": [
+    "qr_match"
+  ],
+  "facts": {
+    "invoiceNumber": "26117000000000006190",
+    "issueDate": "2026-10-30",
+    "invoiceType": "普票",
+    "buyerName": "某某科技(北京)有限公司",
+    "buyerTaxId": "91110100XXXXXXXX0A",
+    "sellerName": "北京某某科技有限公司",
+    "sellerTaxId": "91110100YYYYYYYY0B",
+    "itemName": "*酒*习酒君品酱香型白酒53度500ml（1瓶配1个礼袋）",
+    "netAmount": "547.79",
+    "taxAmount": "71.21",
+    "totalAmount": "619.00"
+  }
+}

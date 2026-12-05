@@ -24,8 +24,8 @@ test('餐饮发票缺小票时直接补传，配对为招待费，可切换原�
   const read = async () => TaskSnapshotSchema.parse(await (await page.request.get(`/api/tasks/${taskId}`)).json());
   await expect.poll(async () => (await read()).stage).toBe('pending');
   await page.goto(`/#/task/${taskId}/pending`);
-  await expect(page.getByRole('button', { name: '补充账单' })).toBeVisible();
-  await page.getByLabel('补充账单', { exact: true }).setInputFiles(samples.slice(1));
+  await expect(page.getByRole('button', { name: '补充小票' })).toBeVisible();
+  await page.getByLabel('补充小票', { exact: true }).setInputFiles(samples.slice(1));
   await expect(page).toHaveURL(new RegExp(`#/task/${taskId}/inventory$`));
   await expect.poll(async () => (await read()).stage).toBe('project');
   await expect.poll(async () => (await read()).lines.length).toBe(1);
@@ -82,7 +82,7 @@ test('补传未识别的真实小票原件，手工填写独立金额并一次�
   await page.getByRole('button', { name: '开始材料盘点' }).click();
   await expect.poll(async () => (await read()).stage).toBe('pending');
   await page.goto(`/#/task/${taskId}/pending`);
-  await page.getByLabel('补充账单', { exact: true }).setInputFiles([
+  await page.getByLabel('补充小票', { exact: true }).setInputFiles([
     { name: '手工餐饮小票.pdf', mimeType: 'application/pdf', buffer: bytes },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('unsupported') },
   ]);
@@ -124,7 +124,7 @@ test('补传未识别的真实小票原件，手工填写独立金额并一次�
   await expect(preview.getByRole('img', { name: `${sample.fileName} 原件` })).toBeVisible();
 });
 
-test('餐饮发票确认无账单后仍可填写实际用餐日期', async ({ page }) => {
+test('餐饮发票确认没有小票后仍可填写实际用餐日期', async ({ page }) => {
   test.setTimeout(120_000);
   await signIn(page);
   await page.goto('/#/tasks');
@@ -140,9 +140,9 @@ test('餐饮发票确认无账单后仍可填写实际用餐日期', async ({ pa
   const read = async () => TaskSnapshotSchema.parse(await (await page.request.get(`/api/tasks/${taskId}`)).json());
   await expect.poll(async () => (await read()).stage).toBe('pending');
   await page.goto(`/#/task/${taskId}/pending`);
-  await expect(page.getByRole('button', { name: '补充账单' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '补充小票' })).toBeVisible();
   await expect(page.getByRole('button', { name: '忽略发票' })).toBeVisible();
-  await page.getByRole('button', { name: '确认没有账单' }).click();
+  await page.getByRole('button', { name: '确认没有小票' }).click();
   await expect.poll(async () => (await read()).stage).toBe('project');
   await page.goto(`/#/task/${taskId}/pending`);
   await page.getByRole('button', { name: '查看或修改费用详情' }).click();
@@ -154,7 +154,7 @@ test('餐饮发票确认无账单后仍可填写实际用餐日期', async ({ pa
   await expect.poll(async () => (await read()).lines[0]?.date).toBe('2026-08-12');
   await page.reload();
   await page.getByRole('button', { name: '查看或修改费用详情' }).click();
-  await page.getByRole('button', { name: '确认没有账单' }).click();
+  await page.getByRole('button', { name: '确认没有小票' }).click();
   await expect(page.getByLabel('实际用餐日期')).toHaveValue('2026-08-12');
   expect((await read()).lines[0]).toMatchObject({ date: '2026-08-12', grossAmount: '240.00', referenceMaterialIds: [] });
   expect((await page.request.post('/api/project-book/intake', { data: { number: 'P-2307', name: '客户招待' } })).ok()).toBe(true);

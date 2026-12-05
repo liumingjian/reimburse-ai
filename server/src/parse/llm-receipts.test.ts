@@ -786,7 +786,7 @@ describe('L2 vision-model field repair for anchored 全电发票 (vat_invoice) a
     expect(KINDS.vat_invoice.identity?.(factsOf(zeroTax).values)).toBe('einvoice-20:26312000000103317790');
   });
 
-  it('enforces exact-cent conservation (never back-calculating), 20-digit invoiceNumber, valid dates, and vatItemCategory(itemName) !== null', async () => {
+  it('enforces exact-cent conservation (never back-calculating), 20-digit invoiceNumber, valid dates, and accepts any non-empty itemName (ADR-0045)', async () => {
     const png = await makeSyntheticPng();
     const fakeVision = async () => [{ mime: 'image/jpeg' as const, bytes: png }];
     const qrPhoto = linesDoc(['模糊发票'], { mediaType: 'image', codes: [HOTEL_EINVOICE_QR] });
@@ -832,17 +832,20 @@ describe('L2 vision-model field repair for anchored 全电发票 (vat_invoice) a
     expect(badMeta.missing).toEqual(expect.arrayContaining(['invoiceNumber', 'issueDate']));
     expect(badMeta.findings.map((f) => f.code)).toEqual(expect.arrayContaining(['invalid_invoice_number', 'invalid_date']));
 
-    // 4. Non-v1 itemName (*办公用品*打印纸) fails vatItemCategory !== null -> refused (QR-anchored degrades to unrecognised!).
+    // 4. Non-transport, non-accommodation itemName (*办公用品*打印纸) on a QR-anchored photo is accepted and defaults to 招待费 (ADR-0045).
     fake.setHandler(() => ({
       content: validHotelInvoiceJson({
         itemName: { value: '*办公用品*打印纸', quote: '*办公用品*打印纸' },
       }),
     }));
-    const outOfScope = await parseMaterial(photoInput('office-qr.png', png), readersFor(qrPhoto), LAYOUTS, {
+    const defaultHospitality = await parseMaterial(photoInput('office-qr.png', png), readersFor(qrPhoto), LAYOUTS, {
       llm: llmFor(fake),
       prepareVisionImages: fakeVision,
     });
-    expect(outOfScope).toMatchObject({ outcome: 'unrecognised', reason: 'no_layout' });
+    expect(defaultHospitality).toMatchObject({ outcome: 'recognised', kind: 'vat_invoice', tier: 'l2', missing: [] });
+    if (defaultHospitality.outcome !== 'recognised') throw new Error('expected recognised');
+    expect(factsOf(defaultHospitality).values['itemName']).toBe('*办公用品*打印纸');
+    expect(KINDS.vat_invoice.categoryLabel(factsOf(defaultHospitality).values)).toBe('招待费');
   });
 
   it('enforces the strict vat_invoice anchor predicate and unconditionally refuses unanchored vat_invoice or rail_ticket fabrication', async () => {

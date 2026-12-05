@@ -165,7 +165,11 @@ async function loadOwnFacts(tx: Tx, task: TaskTable, materials?: readonly Materi
       const answer = JSON.parse(row.answer) as PendingAnswer;
       if (restorations.some(r => r.material_id === row.material_id && r.revision > row.revision) && typeof answer === 'object' && answer !== null && 'choice' in answer && answer.choice === 'exclude') continue;
       if (supersededByScreenshot(row.item_id, answer, row.revision, uploads)) answers.delete(row.item_id);
-      else answers.set(row.item_id, answer);
+      else {
+        // Delete before re-inserting so Map iteration order always mirrors revision chronology.
+        answers.delete(row.item_id);
+        answers.set(row.item_id, answer);
+      }
     }
   }
   // Payment screenshots are print facts, but the 住宿 trio check at inventory reads them too (#213).

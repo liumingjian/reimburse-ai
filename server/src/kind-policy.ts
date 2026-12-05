@@ -131,7 +131,9 @@ export const KINDS: Readonly<Record<MaterialKind, KindSpec>> = {
       const category = vatCategory(values);
       const { issueDate, totalAmount, netAmount, taxAmount, invoiceNumber, sellerName, invoiceType } = values;
       if (!category || !issueDate || !totalAmount || !netAmount || !taxAmount) return null;
-      const description = itemParts(values['itemName'])?.[2] || category.label;
+      const rawName = values['itemName']?.trim();
+      const parts = itemParts(rawName);
+      const description = (parts ? parts[2]?.trim() : rawName) || category.label;
       return {
         category,
         summary: sellerName ? `${description} · ${sellerName}` : description,

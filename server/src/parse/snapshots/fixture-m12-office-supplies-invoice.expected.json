@@ -1,4 +1,22 @@
 {
-  "about": "#359: the synthetic office-supplies VAT invoice replaces m11 as the unsupported invoice sample.",
-  "outcome": "unrecognised"
+  "about": "ADR-0045: any valid national 全电发票 (including m12, *办公用品*文具) is recognised by vat_invoice/einvoice and defaults to 招待费 (hospitality).",
+  "outcome": "recognised",
+  "layout": "vat_invoice/einvoice",
+  "missing": [],
+  "findings": [
+    "qr_unreadable"
+  ],
+  "facts": {
+    "invoiceNumber": "26312000000103317791",
+    "issueDate": "2026-08-14",
+    "invoiceType": "普票",
+    "buyerName": "某某科技（上海）有限公司",
+    "buyerTaxId": "91310000XXXXXXXX0A",
+    "sellerName": "上海某某办公用品有限公司",
+    "sellerTaxId": "91310000WWWWWWWW0F",
+    "itemName": "*办公用品*文具",
+    "netAmount": "226.42",
+    "taxAmount": "13.58",
+    "totalAmount": "240.00"
+  }
 }

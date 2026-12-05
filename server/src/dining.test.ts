@@ -1,3 +1,4 @@
+import { pendingSupplementLabel } from '@baox/contract';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api, byFileName, sample } from './test/api';
 import { scenario, scenarioServer, type ScenarioServer } from './test/scenario';
@@ -237,18 +238,20 @@ describe('dining invoice evidence', () => {
     expect(paired.batches.at(-1)?.files).toMatchObject([{ status: 'accepted' }, { status: 'rejected', reasonCode: 'too_large' }]);
     expect(paired.lines[0]?.referenceMaterialIds).toEqual([byFileName(paired, 'receipt.jpg').materialId]);
   });
-  it('shows differing invoice and paid amounts and accepts only evidence or exclusion', async () => {
+  it('shows differing invoice and paid amounts and offers 确认没有小票, 手工填写, 补充小票, or exclusion (ADR-0045)', async () => {
     const scene = await scenario(server).at('pending', { materials: ['m11', wrongSlip] });
     const invoice = byFileName(scene.reached, sample('m11').name);
     const itemId = `dining_amount_mismatch.${invoice.materialId}`;
-    expect(scene.reached.pendingItems.find((item) => item.itemId === itemId)).toMatchObject({
-      materialId: invoice.materialId, title: '餐饮发票「餐饮_发票.pdf」与餐饮小票金额不一致',
-      why: expect.stringContaining('价税合计 240.00 元'), choices: [{ key: 'exclude', label: '排除这份材料' }],
+    const mismatchItem = scene.reached.pendingItems.find((item) => item.itemId === itemId);
+    expect(mismatchItem).toMatchObject({
+      materialId: invoice.materialId,
+      title: '餐饮发票「餐饮_发票.pdf」与餐饮小票金额不一致',
+      why: expect.stringContaining('价税合计 240.00 元'),
+      choices: [{ key: 'manual_fill', label: '手工填写' }, { key: 'confirm_none', label: '确认没有小票' }, { key: 'exclude', label: '忽略发票' }],
     });
-    expect(scene.reached.pendingItems.find((item) => item.itemId === itemId)?.why).toContain('实付金额 239.99 元');
-    for (const choice of ['confirm_none', 'supply']) {
-      expect(await scene.refused('answer-pending', { itemId, answer: { choice } })).toMatchObject({ code: 'invalid_answer' });
-    }
+    expect(mismatchItem?.why).toContain('实付金额 239.99 元');
+    expect(mismatchItem && pendingSupplementLabel(mismatchItem)).toBe('补充小票');
+    expect(await scene.refused('answer-pending', { itemId, answer: { choice: 'supply' } })).toMatchObject({ code: 'invalid_answer' });
     await scene.accept('reopen-upload');
     await api(() => scene.client).upload(scene.task.taskId, [sample('m13')]);
     const paired = await scene.run('start-inventory');
@@ -259,6 +262,36 @@ describe('dining invoice evidence', () => {
     expect(paired.pendingItems.filter((item) => item.status === 'open').map((item) => item.itemId)).toEqual([`dining_invoice_missing.${oldSlip.materialId}`]);
     const resolved = await scene.accept('answer-pending', { itemId: `dining_invoice_missing.${oldSlip.materialId}`, answer: { choice: 'exclude' } });
     expect(resolved.stage).toBe('project');
+  });
+
+  it('confirming 确认没有小票 on dining_amount_mismatch resolves the invoice and survives excluding the mismatched receipt', async () => {
+    const scene = await scenario(server).at('pending', { materials: ['m11', wrongSlip] });
+    const invoice = byFileName(scene.reached, sample('m11').name);
+    const slip = byFileName(scene.reached, wrongSlip.name);
+    const confirmed = await scene.accept('answer-pending', { itemId: `dining_amount_mismatch.${invoice.materialId}`, answer: { choice: 'confirm_none' } });
+    expect(byFileName(confirmed, invoice.fileName).status).toBe('ok');
+    expect(confirmed.events).toEqual([expect.objectContaining({ voucherMaterialId: invoice.materialId, evidenceNote: '员工确认没有餐饮小票，按发票金额与开票日期报销' })]);
+    // Excluding the unrelated mismatched receipt transitions the invoice from mismatch to missing, keeping it resolved.
+    const done = await scene.accept('answer-pending', { itemId: `dining_invoice_missing.${slip.materialId}`, answer: { choice: 'exclude' } });
+    expect(done.stage).toBe('project');
+    expect(done.pendingItems.filter((item) => item.status === 'open')).toEqual([]);
+    expect(byFileName(done, invoice.fileName).status).toBe('ok');
+  });
+
+  it('routes non-dining default-hospitality VAT invoices (m12) straight to 招待费 without requiring a 餐饮小票 (ADR-0045)', async () => {
+    const solo = await scenario(server).at('project', { materials: ['m12'] });
+    const supplies = byFileName(solo.reached, sample('m12').name);
+    expect(supplies).toMatchObject({ kind: 'vat_invoice', categoryLabel: '招待费', status: 'ok', pendingItemIds: [] });
+    expect(solo.reached.lines).toEqual([
+      expect.objectContaining({ voucherMaterialId: supplies.materialId, category: { code: 'hospitality', label: '招待费' }, expenseItemCode: 'FY009001', grossAmount: '240.00', date: '2026-08-14', referenceMaterialIds: [] }),
+    ]);
+  });
+
+  it('does not pair an unpaired 餐饮小票 with a non-dining default-hospitality VAT invoice of the same amount', async () => {
+    const withReceipt = await scenario(server).at('pending', { materials: ['m12', 'm13'] });
+    const slip = byFileName(withReceipt.reached, sample('m13').name);
+    expect(byFileName(withReceipt.reached, sample('m12').name)).toMatchObject({ status: 'ok', linkedMaterialIds: [] });
+    expect(withReceipt.reached.pendingItems.filter((item) => item.status === 'open').map((item) => item.itemId)).toEqual([`dining_invoice_missing.${slip.materialId}`]);
   });
   it('blocks a slip alone and rejects declarations without invoice evidence', async () => {
     const scene = await scenario(server).at('pending', { materials: ['m13'] });
@@ -384,7 +417,7 @@ describe('dining invoice evidence', () => {
     expect(snapshot.lines.at(-1)).toMatchObject({ voucherMaterialId: invoice.materialId, expenseItemCode: 'FY009001', expenseItemName: '招待', grossAmount: '240.00' });
     const itemId = `dining_receipt_missing.${invoice.materialId}`;
     expect(snapshot.pendingItems.filter((item) => item.status === 'open')).toEqual([
-      expect.objectContaining({ itemId, materialId: invoice.materialId, title: '餐饮发票「餐饮_发票.pdf」缺少餐饮小票', choices: [{ key: 'manual_fill', label: '手工填写' }, { key: 'confirm_none', label: '确认没有账单' }, { key: 'exclude', label: '忽略发票' }] }),
+      expect.objectContaining({ itemId, materialId: invoice.materialId, title: '餐饮发票「餐饮_发票.pdf」缺少餐饮小票', choices: [{ key: 'manual_fill', label: '手工填写' }, { key: 'confirm_none', label: '确认没有小票' }, { key: 'exclude', label: '忽略发票' }] }),
     ]);
     expect(await scene.refused('answer-pending', { itemId, answer: { choice: 'manual_fill', date: '2026-02-30' } })).toMatchObject({ code: 'invalid_answer' });
     const unchanged = await scene.snapshot();

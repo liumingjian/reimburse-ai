@@ -1,14 +1,14 @@
 import { cents, money } from '../../money-date';
-import { compact, joinedRows, matchSpan, spans, spansAt, type JoinedRow, type ParseDoc, type TextObservation } from '../doc';
+import { allJoinedRows, compact, joinedRows, matchSpan, spans, spansAt, type JoinedRow, type ParseDoc, type TextObservation } from '../doc';
 import { ruleSource, type Candidate, type EvidenceRef, type Finding, type Layout } from '../layout';
-import { vatItemCategory } from '../slots';
+import { explicitVatItemCategory } from '../slots';
 
 // `vat_invoice/einvoice`: the 全电发票 (fully digital e-invoice) face, from the PDF text layer (or, with #186, OCR),
-// with the QR code as a second evidence source `rule:vat_invoice/einvoice_qr` (ADR-0017).
+// with the QR code as a second evidence source `rule:vat_invoice/einvoice_qr` (ADR-0017, ADR-0045).
 
 const KIND = 'vat_invoice';
 const NAME = 'einvoice';
-const VERSION = '4';
+const VERSION = '5';
 const SOURCE = ruleSource(KIND, NAME);
 export const QR_SOURCE = ruleSource(KIND, 'einvoice_qr');
 
@@ -37,8 +37,25 @@ const TYPE_OF_TITLE: Readonly<Record<string, string>> = { 增值税专用发票:
 const TYPE_OF_QR: Readonly<Record<string, string>> = { '31': '专票', '32': '普票' };
 
 // 规格型号 is never read, but it is a column: a cell printed under it (a hotel's `间`) belongs to no other column, and
-// without it the cell fell back into 项目名称 (`住宿费间`, #344).
-const COLUMNS: Readonly<Record<string, string>> = { 项目名称: 'name', 规格型号: 'spec', 单位: 'unit', 数量: 'qty', 单价: 'price', 金额: 'net', '税率/征收率': 'rate', 税额: 'tax' };
+// without it the cell fell back into 项目名称 (`住宿费间`, #344). Some Beijing Golden Tax PDFs draw `税率  征收率` and
+// an overlapping `/` as two separate runs (compacting to `税率征收率/` or `税率征收率`), so primary aliases cover all
+// combined spellings before falling back to single-word `税率` / `征收率` (preventing partial sub-span matches on
+// glyph-by-glyph `税率/征收率`).
+const COLUMNS: Readonly<Record<string, string>> = {
+  项目名称: 'name',
+  规格型号: 'spec',
+  单位: 'unit',
+  数量: 'qty',
+  单价: 'price',
+  金额: 'net',
+  '税率/征收率': 'rate',
+  '税率征收率/': 'rate',
+  税率征收率: 'rate',
+  税额: 'tax',
+};
+const FALLBACK_COLUMNS: Readonly<Record<string, string>> = { 税率: 'rate', 征收率: 'rate' };
+// Tax-exempt / non-taxable 数电票 print `***` in the 税额 column to denote 0.00 tax.
+const TAX_EXEMPT_MARK = /^\*+$/;
 
 const FIELD_LABELS: Readonly<Record<string, string>> = { invoiceNumber: '发票号码', issueDate: '开票日期', totalAmount: '价税合计', invoiceType: '票种' };
 
@@ -51,17 +68,12 @@ const ref = (observations: readonly TextObservation[]): EvidenceRef[] =>
 const cell = (list: readonly TextObservation[] | undefined) => compact((list ?? []).map((o) => o.text).join(''));
 const visible = (list: readonly TextObservation[] | undefined) => compact((list ?? []).map((o) => o.raw).join(''));
 
-// Item rows read off the joined rows: `*交通运输服务*客运服务费` is one row even when it is a dozen text runs.
-function itemNames(lines: readonly JoinedRow[]): string[] {
-  return lines.map((row) => row.text).filter((text) => ITEM_ROW.test(text));
-}
-
-type Row = { cells: Record<string, TextObservation[]>; name: string; y: number; height: number };
+type Row = { cells: Record<string, TextObservation[]>; name: string; page: number; y: number; bottomY: number; height: number };
 
 // How far below an item row the rest of its 项目名称 may be printed, as a multiple of the row's text height. An item
-// name too long for its column is wrapped by the issuer, and the tail becomes a row of its own — text in the
-// 项目名称 column and nothing in any other. It sits one line pitch under its item row; the 合计 row and the boxes
-// below the table are several pitches away, so this bound keeps a name from swallowing them.
+// name too long for its column is wrapped by the issuer, and each tail line becomes a row of its own — text in the
+// 项目名称 column (and occasionally a wrapped 规格型号) and no numeric cells. Tracking `bottomY` lets 3+ wrapped lines
+// stitch cleanly while stopping at distant boxes (`合计`, `备注`).
 const WRAP_PITCH = 2;
 
 const line = (observations: readonly TextObservation[]): JoinedRow => ({ page: observations[0]?.page ?? 1, y: observations[0]?.y ?? 0, text: cell(observations), observations });
@@ -72,12 +84,20 @@ const line = (observations: readonly TextObservation[]): JoinedRow => ({ page: o
 type Column = { key: string; x: number; right: number };
 function columns(header: readonly TextObservation[]): Column[] {
   const out: Column[] = [];
-  for (const span of spans(line(header))) {
-    const key = COLUMNS[span.text];
-    const first = span.observations[0];
-    const last = span.observations.at(-1);
-    if (key && first && last && !out.some((c) => c.key === key)) out.push({ key, x: first.x, right: last.x + last.width });
-  }
+  const headerSpans = spans(line(header));
+  const add = (map: Readonly<Record<string, string>>) => {
+    for (const span of headerSpans) {
+      const key = map[span.text];
+      if (!key || span.observations.length === 0 || out.some((c) => c.key === key)) continue;
+      // Measure bounds across every observation in the span: an overlapping `/` run drawn inside `税率  征收率` ends
+      // earlier than the text run that contains it.
+      const x = Math.min(...span.observations.map((o) => o.x));
+      const right = Math.max(...span.observations.map((o) => o.x + o.width));
+      out.push({ key, x, right });
+    }
+  };
+  add(COLUMNS);
+  add(FALLBACK_COLUMNS);
   return out.sort((a, b) => a.x - b.x);
 }
 
@@ -139,43 +159,71 @@ function columnOf(headers: readonly Column[], group: readonly TextObservation[])
 }
 
 // The goods table: each cell keeps every observation that lands in its column. Item rows run from the header down to
-// the 合计 row. The header row is found by a span match, not by one text run carrying 项目名称: on a face that draws
-// the header glyph by glyph there is no such run, and the whole table would go unread.
+// the 合计 row — continuing across pages when a multi-page 数电票 breaks at 小计 and repeats the 项目名称 header on the
+// next page. When Page 1 already ends with 合计 (e.g. a passenger-detail overflow page), parsing stops there so
+// repeated summary rows are never double-counted.
 function table(doc: ParseDoc): { items: Row[]; total: Row | null } {
-  const all = joinedRows(doc, 1, ROW_TOLERANCE);
-  const headerAt = all.findIndex((row) => matchSpan([row], HEADER_CELL) !== null);
-  if (headerAt < 0) return { items: [], total: null };
-  const headers = columns(all[headerAt]?.observations ?? []);
-  const toRow = (row: JoinedRow): Row => {
+  const toRow = (headers: readonly Column[], row: JoinedRow): Row => {
     const cells: Record<string, TextObservation[]> = {};
     for (const group of cellsOf(row.observations)) {
       const key = columnOf(headers, group);
       if (key) (cells[key] ??= []).push(...group);
     }
-    return { cells, name: cell(cells['name']), y: row.y, height: Math.max(...row.observations.map((o) => o.height), 0) };
+    return {
+      cells,
+      name: cell(cells['name']),
+      page: row.page,
+      y: row.y,
+      bottomY: row.y,
+      height: Math.max(...row.observations.map((o) => o.height), 0),
+    };
   };
-  // The second line of a wrapped 项目名称: nothing outside the name column, and printed just under the item row it
-  // belongs to. Its observations join that row's name cell, so the item is named as the face prints it.
+  // Continuation lines of a wrapped 项目名称: on the same page, printed immediately under the item's previous baseline,
+  // carrying no numeric columns (an adjacent wrapped 规格型号 cell is tolerated).
   const wraps = (item: Row, entry: Row) => {
+    if (item.page !== entry.page) return false;
     const keys = Object.keys(entry.cells);
-    const below = item.y - entry.y;
-    return keys.length === 1 && keys[0] === 'name' && entry.name.length > 0 && below > 0 && below <= item.height * WRAP_PITCH;
+    const below = item.bottomY - entry.y;
+    return keys.length > 0 && keys.every((k) => k === 'name' || k === 'spec') && entry.name.length > 0 && below > 0 && below <= item.height * WRAP_PITCH;
   };
   const items: Row[] = [];
-  for (const row of all.slice(headerAt + 1)) {
-    const entry = toRow(row);
-    if (entry.name === '合计') return { items, total: entry };
-    if (ITEM_ROW.test(entry.name)) {
-      items.push(entry);
-      continue;
-    }
-    const item = items.at(-1);
-    if (item && wraps(item, entry)) {
-      (item.cells['name'] ??= []).push(...(entry.cells['name'] ?? []));
-      item.name = cell(item.cells['name']);
+  for (let page = 1; page <= doc.pageCount; page += 1) {
+    const pageRows = joinedRows(doc, page, ROW_TOLERANCE);
+    const headerAt = pageRows.findIndex((row) => matchSpan([row], HEADER_CELL) !== null);
+    if (headerAt < 0) continue;
+    const headers = columns(pageRows[headerAt]?.observations ?? []);
+    let canWrap = false;
+    for (const row of pageRows.slice(headerAt + 1)) {
+      const entry = toRow(headers, row);
+      if (entry.name === '合计') return { items, total: entry };
+      if (entry.name === '小计') {
+        canWrap = false;
+        break;
+      }
+      if (ITEM_ROW.test(entry.name)) {
+        items.push(entry);
+        canWrap = true;
+        continue;
+      }
+      const item = items.at(-1);
+      if (canWrap && item && wraps(item, entry)) {
+        (item.cells['name'] ??= []).push(...(entry.cells['name'] ?? []));
+        item.name = cell(item.cells['name']);
+        item.bottomY = entry.y;
+      } else {
+        canWrap = false;
+      }
     }
   }
   return { items, total: null };
+}
+
+function taxCents(observations: readonly TextObservation[] | undefined): { value: number; exempt: boolean } | null {
+  if (!observations || observations.length === 0) return null;
+  const text = cell(observations);
+  const parsed = cents(text);
+  if (parsed !== null) return { value: parsed, exempt: false };
+  return TAX_EXEMPT_MARK.test(text) ? { value: 0, exempt: true } : null;
 }
 
 // The widest run of text after （小写） that reads as an amount. The start is pinned to the first observation after the
@@ -199,7 +247,10 @@ function grossAmount(lines: readonly JoinedRow[]): { value: number; observations
     const label = matchSpan([row], LOWER_LABEL);
     const last = label?.span.observations.at(-1);
     const at = last ? row.observations.indexOf(last) : -1;
-    if (at >= 0) return amountAfter(row.observations, at);
+    if (at >= 0) {
+      const amount = amountAfter(row.observations, at);
+      if (amount) return amount;
+    }
   }
   return null;
 }
@@ -290,26 +341,23 @@ export const einvoice: Layout = {
 
   recognise(doc) {
     const lines = joinedRows(doc, 1, ROW_TOLERANCE);
-    if (!matchSpan(lines, TITLE) || !matchSpan(lines, NUMBER)) return false;
-    // Read item names from the parsed goods table when present so adjacent columns (规格型号/单位) do not glue onto
-    // the description and wrapped second lines (`*生产生活服务*预订住宿` + `费`) join before classification.
-    const { items } = table(doc);
-    const names = items.length > 0 ? items.map((row) => row.name) : itemNames(lines);
-    // One supported row is enough: real ride-hailing invoices bundle unrelated fee rows beside it.
-    return names.some((item) => vatItemCategory(item) !== null);
+    // ADR-0045: match any valid national 全电发票 on its statutory title and 20-digit invoice number without gating on
+    // an expense-category allowlist.
+    return matchSpan(lines, TITLE) !== null && matchSpan(lines, NUMBER) !== null;
   },
 
   parse(doc) {
     const candidates: Candidate[] = [];
     const findings: Finding[] = [];
-    const add = (key: string, value: string | null | undefined, evidence: readonly TextObservation[]) => {
-      if (value) candidates.push({ key, value, source: SOURCE, parserVersion: VERSION, evidence: 'explicit', refs: ref(evidence) });
+    const add = (key: string, value: string | null | undefined, evidence: readonly TextObservation[], kind: Candidate['evidence'] = 'explicit') => {
+      if (value) candidates.push({ key, value, source: SOURCE, parserVersion: VERSION, evidence: kind, refs: ref(evidence) });
     };
 
     // Title, 发票号码 and 开票日期 read from row spans: a letter-spaced title, or a label and its value drawn as
     // separate text runs, are one span even though they are several observations — and a span, unlike the whole row,
     // does not have to swallow the field printed beside it on the same baseline.
     const lines = joinedRows(doc, 1, ROW_TOLERANCE);
+    const allLines = doc.pageCount > 1 ? allJoinedRows(doc, ROW_TOLERANCE) : lines;
     const title = matchSpan(lines, TITLE);
     const type = title ? TYPE_OF_TITLE[title.match[1] ?? ''] : undefined;
     const number = matchSpan(lines, NUMBER);
@@ -326,34 +374,41 @@ export const einvoice: Layout = {
     }
 
     const { items, total } = table(doc);
-    // The item row that decides the category: a bundled fee row may be printed first, and it is not what this invoice
-    // is for. With no v1 row among the cells there is nothing to name — recognition read the joined rows, the table
-    // reads the name column, and when the two disagree the honest outcome is a missing 项目名称, not the row that
-    // happens to be printed first.
-    const priced = items.find((row) => vatItemCategory(row.name));
+    // Explicit categories (accommodation, passenger transport, explicit dining) always win on multi-row invoices so a
+    // bundled fee row (e.g. `*经纪代理服务*平台服务费`, #201) never overrides them. When no row carries an explicit
+    // category, fall back to the first positive item row (skipping discount rows) so the invoice defaults to 招待费
+    // (ADR-0045).
+    const explicitPriced = items.find((row) => explicitVatItemCategory(row.name) !== null);
+    const priced = explicitPriced ?? items.find((row) => (cents(cell(row.cells['net'])) ?? 0) > 0) ?? items[0];
     if (priced) add('itemName', visible(priced.cells['name']), priced.cells['name'] ?? []);
-    // A recognised invoice may bundle a row outside the v1 kinds (#201): a 服务费 or 经纪代理服务 line printed beside
-    // the ride. The 合计 row covers both, so the reimbursed 价税合计 includes it — advisory, so the user sees it
-    // instead of the silence. No kind, category or amount changes.
-    const bundled = items.filter((row) => !vatItemCategory(row.name)).map((row) => visible(row.cells['name'])).filter(Boolean);
+    // Surface additional item rows included in the 合计 total as an advisory note. On explicit-category invoices this
+    // names any non-explicit fee row beside the main service (#201); on default-hospitality invoices it names distinct
+    // positive item rows while ignoring negative discount rows of the same item.
+    const bundled = explicitPriced
+      ? items.filter((row) => explicitVatItemCategory(row.name) === null).map((row) => visible(row.cells['name'])).filter(Boolean)
+      : priced
+        ? [...new Set(items.filter((row) => row !== priced && row.name !== priced.name && (cents(cell(row.cells['net'])) ?? 0) >= 0).map((row) => visible(row.cells['name'])).filter(Boolean))]
+        : [];
     if (priced && bundled.length > 0) {
       findings.push({ kind: 'advisory', code: 'bundled_items', message: `这张发票还开了：${bundled.join('、')}，价税合计把它们一起算了。` });
     }
     const netCell = total?.cells['net'];
     const taxCell = total?.cells['tax'];
     const net = netCell ? cents(cell(netCell)) : null;
-    const tax = taxCell ? cents(cell(taxCell)) : null;
+    const taxParsed = taxCents(taxCell);
+    const tax = taxParsed?.value ?? null;
     if (net !== null && netCell) add('netAmount', money(net), netCell);
-    if (tax !== null && taxCell) add('taxAmount', money(tax), taxCell);
+    if (taxParsed && taxCell) add('taxAmount', money(taxParsed.value), taxCell, taxParsed.exempt ? 'derived' : 'explicit');
 
-    const grossAt = grossAmount(lines);
+    const grossAt = grossAmount(allLines);
     const gross = grossAt?.value ?? null;
     if (gross !== null && grossAt) add('totalAmount', money(gross), grossAt.observations);
 
     // Deterministic checks: the rows sum to the 合计 row, and net + tax = 价税合计, to the cent.
-    const sum = (key: string) => items.reduce((acc, row) => acc + (cents(cell(row.cells[key])) ?? 0), 0);
-    if (net !== null && tax !== null && (sum('net') !== net || sum('tax') !== tax)) {
-      findings.push({ kind: 'validation', code: 'rows_not_conserved', message: `明细行加起来是 ${money(sum('net'))} + ${money(sum('tax'))}，和合计行 ${money(net)} + ${money(tax)} 对不上。` });
+    const sumNet = items.reduce((acc, row) => acc + (cents(cell(row.cells['net'])) ?? 0), 0);
+    const sumTax = items.reduce((acc, row) => acc + (taxCents(row.cells['tax'])?.value ?? 0), 0);
+    if (net !== null && tax !== null && (sumNet !== net || sumTax !== tax)) {
+      findings.push({ kind: 'validation', code: 'rows_not_conserved', message: `明细行加起来是 ${money(sumNet)} + ${money(sumTax)}，和合计行 ${money(net)} + ${money(tax)} 对不上。` });
     }
     if (net !== null && tax !== null && gross !== null && net + tax !== gross) {
       findings.push({ kind: 'validation', code: 'total_not_conserved', message: `不含税金额 ${money(net)} + 税额 ${money(tax)} ≠ 价税合计 ${money(gross)}。` });

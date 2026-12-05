@@ -6,16 +6,23 @@ import { einvoice } from './parse/layouts/einvoice';
 import { LAYOUTS } from './parse/layouts';
 import { api, byFileName, sample, type Upload } from './test/api';
 import type { TestClient, TestServerOptions } from './test/harness';
+import { presetParser, sha256 } from './test/parse-presets';
 import { scenario, scenarioServer, type ScenarioServer } from './test/scenario';
 
 // Slice 08 (#187): 待确认项 (pending items) answered through `answer-pending`, edit classes, 重复发票 (duplicate
 // invoices) inside a task, and cross-task invoice occupancy (发票占用), all through `app.request()`. Samples replay
 // their preset parse outcomes unless a test swaps in a (real, altered-layout) parser.
 
+// A synthetic non-invoice PDF that stays unrecognised under ADR-0045 (where all valid 全电发票 including m12 are recognised).
+const UNKNOWN_PDF: Upload = { name: '其他凭证.pdf', bytes: Buffer.from('%PDF-1.4\n% unrecognised synthetic voucher\n'), type: 'application/pdf' };
+
 let server: ScenarioServer;
 let signedIn: TestClient;
 async function boot(options: TestServerOptions = {}) {
-  server = await scenarioServer(options);
+  server = await scenarioServer({
+    ...options,
+    parser: options.parser ?? presetParser({ [sha256(UNKNOWN_PDF.bytes)]: { outcome: 'unrecognised', reason: 'no_layout' } }),
+  });
   signedIn = await server.signIn();
 }
 beforeEach(() => boot());
@@ -59,9 +66,9 @@ const M12 = {
 
 describe('an unrecognised material', () => {
   it('manual fill: one answer picks the 材料种类 (material kind) and fills its form, and the values become `user` candidates', async () => {
-    const start = await inventory('pending', ['m12']);
-    const m12 = byFileName(start, sample('m12').name);
-    const id = m12.materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const unknown = byFileName(start, UNKNOWN_PDF.name);
+    const id = unknown.materialId;
     const unrecognised = item(start, `unrecognised.${id}`);
     expect(unrecognised.choices.map((c) => c.key)).toEqual(['exclude', 'reference', 'manual_fill']);
     expect(unrecognised.manualKinds.map((manual) => manual.label)).toContain('全电发票');
@@ -71,18 +78,20 @@ describe('an unrecognised material', () => {
 
     const done = await answered(start, `unrecognised.${id}`, { choice: 'manual_fill', kind: 'vat_invoice', ...M12 });
     expect(done.pendingItems.map((i) => i.itemId)).not.toContain(`manual_kind.${id}`);
-    const material = byFileName(done, sample('m12').name);
+    const material = byFileName(done, UNKNOWN_PDF.name);
     expect(material).toMatchObject({ kind: 'vat_invoice', layout: null, status: 'ok', role: 'primary_voucher' });
     expect(Object.fromEntries(material.fields.map((f) => [f.key, f.value]))).toMatchObject(M12);
     for (const field of material.fields) expect(field).toMatchObject({ source: 'user', parserVersion: null, editClass: 'fact_correctable' });
     expect(done.pendingItems.every((i) => i.status === 'resolved')).toBe(true);
     expect(done.inventory.summary?.openPendingItemCount).toBe(0);
-    expect(done.stage).toBe('inventory');
+    // ADR-0045: `*办公用品*文具` defaults to 招待费 with no dining receipt required, forming a ready candidate line.
+    expect(done.lines).toEqual([expect.objectContaining({ voucherMaterialId: id, category: { code: 'hospitality', label: '招待费' }, grossAmount: '240.00' })]);
+    expect(done.stage).toBe('project');
   });
 
   it('manual fill refuses a missing kind and values that fail the kind check, and back-calculates nothing', async () => {
-    const start = await inventory('pending', ['m12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     await refused(await answer(start, `unrecognised.${id}`, { choice: 'manual_fill' }), 'invalid_answer');
     await refused(await answer(start, `unrecognised.${id}`, { choice: 'manual_fill', kind: 'boarding_pass', ...M12 }), 'invalid_answer');
     const failure = await refused(await answer(start, `unrecognised.${id}`, { choice: 'manual_fill', kind: 'vat_invoice', ...M12, totalAmount: '241.00' }), 'check_failed');
@@ -92,8 +101,8 @@ describe('an unrecognised material', () => {
   });
 
   it('a material filled the three-step way (手工补填, then the kind, then the form) still reads as filled', async () => {
-    const start = await inventory('pending', ['m12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     const taskId = start.task.taskId;
     const task = await server.db.selectFrom('task').select(['revision', 'account_id']).where('task_id', '=', taskId).executeTakeFirstOrThrow();
     const at = new Date().toISOString();
@@ -105,31 +114,31 @@ describe('an unrecognised material', () => {
 
     const done = await client.current(taskId);
     expect(item(done, `unrecognised.${id}`)).toMatchObject({ status: 'resolved', answer: { choice: 'manual_fill', kind: 'vat_invoice', ...M12 } });
-    expect(byFileName(done, sample('m12').name)).toMatchObject({ kind: 'vat_invoice', status: 'ok', role: 'primary_voucher' });
+    expect(byFileName(done, UNKNOWN_PDF.name)).toMatchObject({ kind: 'vat_invoice', status: 'ok', role: 'primary_voucher' });
     expect(done.inventory.summary?.openPendingItemCount).toBe(0);
   });
 
   it('mark as reference: resolved, the material becomes a 参考材料 and forms no line', async () => {
-    const start = await inventory('pending', ['m01', 'm02', 'm12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', ['m01', 'm02', UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     const done = await answered(start, `unrecognised.${id}`, { choice: 'reference' });
-    expect(byFileName(done, sample('m12').name)).toMatchObject({ role: 'reference', status: 'ok' });
-    // m12 and the folio m02.
+    expect(byFileName(done, UNKNOWN_PDF.name)).toMatchObject({ role: 'reference', status: 'ok' });
+    // UNKNOWN_PDF and the folio m02.
     expect(done.inventory.summary).toMatchObject({ referenceCount: 2, openPendingItemCount: 0 });
     expect(done.lines.map((line) => line.voucherMaterialId)).toEqual([byFileName(done, sample('m01').name).materialId]);
   });
 
   it('exclude: the answer excludes the material', async () => {
-    const start = await inventory('pending', ['m12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     const done = await answered(start, `unrecognised.${id}`, { choice: 'exclude' });
-    expect(byFileName(done, sample('m12').name)).toMatchObject({ role: 'excluded', status: 'excluded' });
+    expect(byFileName(done, UNKNOWN_PDF.name)).toMatchObject({ role: 'excluded', status: 'excluded' });
     expect(done.pendingItems).toEqual([]);
   });
 
   it('refuses a choice the item does not offer, and a second answer to a resolved item', async () => {
-    const start = await inventory('pending', ['m12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     await refused(await answer(start, `unrecognised.${id}`, { choice: 'guess' }), 'invalid_answer');
     const done = await answered(start, `unrecognised.${id}`, { choice: 'reference' });
     await refused(await answer(done, `unrecognised.${id}`, { choice: 'manual_fill' }), 'item_not_open');
@@ -184,8 +193,8 @@ describe('edit classes', () => {
   });
 
   it('fact_correctable: a manual value is corrected, re-checked, and nothing is back-calculated', async () => {
-    const start = await inventory('pending', ['m12']);
-    const id = byFileName(start, sample('m12').name).materialId;
+    const start = await inventory('pending', [UNKNOWN_PDF]);
+    const id = byFileName(start, UNKNOWN_PDF.name).materialId;
     const filled = await answered(start, `unrecognised.${id}`, { choice: 'manual_fill', kind: 'vat_invoice', ...M12 });
 
     // Net 226.00 + tax 13.58 no longer makes 240.00; the total is not recomputed to fit.
@@ -194,7 +203,7 @@ describe('edit classes', () => {
     await refused(await answer(filled, `edit.${id}.issueDate`, { value: '2026-02-30' }), 'invalid_answer');
 
     const corrected = await answered(filled, `edit.${id}.sellerName`, { value: '上海某某办公用品销售有限公司' });
-    expect(byFileName(corrected, sample('m12').name).fields.find((f) => f.key === 'sellerName')).toMatchObject({ value: '上海某某办公用品销售有限公司', source: 'user', editClass: 'fact_correctable' });
+    expect(byFileName(corrected, UNKNOWN_PDF.name).fields.find((f) => f.key === 'sellerName')).toMatchObject({ value: '上海某某办公用品销售有限公司', source: 'user', editClass: 'fact_correctable' });
   });
 
   it('presentation: the line shows the 呈现值 while the resolved facts stay', async () => {
@@ -244,8 +253,8 @@ describe('edit classes', () => {
 
 describe('re-derivation', () => {
   it('a re-derived pending item keeps its earlier answer', async () => {
-    const scene = await scenario(server, signedIn).at('pending', { materials: ['m01', 'm02', 'm12'], stayTrio: 'answered' });
-    const id = byFileName(scene.reached, sample('m12').name).materialId;
+    const scene = await scenario(server, signedIn).at('pending', { materials: ['m01', 'm02', UNKNOWN_PDF], stayTrio: 'answered' });
+    const id = byFileName(scene.reached, UNKNOWN_PDF.name).materialId;
     await answered(scene.reached, `unrecognised.${id}`, { choice: 'reference' });
 
     // Reopen upload, add a batch, and inventory again: every item is derived anew by the next run.
@@ -255,7 +264,7 @@ describe('re-derivation', () => {
     const again = await scene.run('start-inventory');
 
     expect(item(again, `unrecognised.${id}`)).toMatchObject({ status: 'resolved', answer: { choice: 'reference' } });
-    expect(byFileName(again, sample('m12').name)).toMatchObject({ role: 'reference', status: 'ok' });
+    expect(byFileName(again, UNKNOWN_PDF.name)).toMatchObject({ role: 'reference', status: 'ok' });
     expect(again.inventory.summary?.openPendingItemCount).toBe(0);
   });
 });
