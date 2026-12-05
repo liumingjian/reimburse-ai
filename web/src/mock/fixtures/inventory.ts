@@ -932,6 +932,7 @@ export function buildLines(result: InventoryResult): Line[] {
       grossAmount: event.grossAmount,
       netAmount: facts.net,
       taxAmount: facts.tax,
+      reviewFields: [],
     };
   });
 }

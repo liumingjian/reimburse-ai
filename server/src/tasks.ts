@@ -20,6 +20,7 @@ import {
   PENDING_CHOICE_KEY,
   STAY_TRIO_COPY,
   PROJECT_ASSIGNMENT_ERRORS,
+  REPARSE_MATERIAL_ERRORS,
   fieldAnswer,
   pendingSupplementLabel,
   type ActionError,
@@ -40,8 +41,12 @@ import type { TaskTable } from './db/schema';
 import { blobPath, writeBlob } from './data-dir';
 import type { InventoryView } from './inventory-view';
 import type { ParseOutcome } from './parse/dispatch';
-import type { ParseInput } from './parse/material';
+import type { ParseExecutor } from './parse/executor';
+import { cachePromptVersion, type LlmParseCache } from './parse/llm-cache';
+import { modelIdFor, type LlmConfig } from './parse/llm-config';
+import { runL1, runL2Detailed, type ParseInput } from './parse/material';
 import { mediumOf } from './parse/media';
+import { productionReaders } from './parse/readers-production';
 import { EXCLUDE_CHOICE, judgeAnswer, type Verdict } from './pending/answers';
 import { EDIT_COPY, EDIT_PREFIX, editAddress, judgeEdit } from './pending/edits';
 import { ACTION_COPY, ERP_IN_USE, NO_RERUN, STALE_JOB, isNonTerminal, parseRunning, stepToken, taskPolicy, type ActionName, type Refusal, type TaskFacts } from './task-policy';
@@ -116,7 +121,7 @@ function admitted<T>(value: T | null | undefined, what: string): T {
 }
 
 // The next material the parser job should parse. `preset` is an outcome decided without parsing (original missing).
-export type ParseWork = { runId: string; input: ParseInput; preset: ParseOutcome | null };
+export type ParseWork = { runId: string; blobSha256: string; input: ParseInput; preset: ParseOutcome | null };
 
 // What the 去报销 actions need from the app: the account's ERP lease, the ERP to write to, and the background job runners
 // (the fill job, and the read-only reconcile job of #192). `executorPaired` answers the task policy's fact of that name
@@ -151,7 +156,18 @@ export const AUTO_RERUN_LIMIT = 2;
 // Results the server, not the executor, gave the job: the run may still hold the page, so nothing starts over on it.
 const EXECUTOR_MAY_STILL_RUN = new Set([JOB_DEADLINE_CODE, NO_RESULT_CODE, RECONNECT_EXPIRED_CODE, REOBSERVATION_MISMATCH_CODE, EXECUTOR_OFFLINE_CODE, EXECUTOR_CONNECTION_LOST_CODE]);
 
-export type TaskServiceOptions = { ensureProfile?: (accountId: string) => Promise<EmployeeProfileView>; onChange?: (snapshot: TaskSnapshot) => void; erp?: ErpServiceOptions };
+export type ReparseOptions = {
+  executor: ParseExecutor;
+  llmConfig: LlmConfig | null;
+  llmCache: LlmParseCache;
+};
+
+export type TaskServiceOptions = {
+  ensureProfile?: (accountId: string) => Promise<EmployeeProfileView>;
+  onChange?: (snapshot: TaskSnapshot) => void;
+  erp?: ErpServiceOptions;
+  reparse?: ReparseOptions;
+};
 
 async function excludeOnce(tx: Tx, taskId: string, accountId: string, materialId: string, revision: number, at: string): Promise<void> {
   const existing = await tx.selectFrom('material_exclusion').select('exclusion_id').where('material_id', '=', materialId).where('revision', '>', sql<number>`COALESCE((SELECT MAX(revision) FROM material_restoration WHERE material_id = ${materialId}), -1)`).executeTakeFirst();
@@ -160,7 +176,7 @@ async function excludeOnce(tx: Tx, taskId: string, accountId: string, materialId
 
 // Scoped to one account: every read and write sees only that account's tasks (ADR-0018). Another account's task is
 // indistinguishable from a missing one.
-export function createTaskService(db: Db, dataDir: string, accountId: string, { onChange = () => {}, erp, ensureProfile }: TaskServiceOptions = {}) {
+export function createTaskService(db: Db, dataDir: string, accountId: string, { onChange = () => {}, erp, ensureProfile, reparse }: TaskServiceOptions = {}) {
   async function taskRow(tx: Tx, taskId: string): Promise<TaskTable> {
     const row = await tx.selectFrom('task').selectAll().where('task_id', '=', taskId).where('account_id', '=', accountId).executeTakeFirst();
     if (!row) throw new TaskNotFoundError(taskId);
@@ -605,6 +621,90 @@ export function createTaskService(db: Db, dataDir: string, accountId: string, { 
       });
     },
 
+    // Per-material 「用 AI 重新识别」 (ADR-0044 / #484): pre-checks admission & material state outside any DB write
+    // transaction, bypasses the SQLite L2 cache, invokes L2 afresh, and commits both cache update and an appended
+    // parse_result row on success. Degrades cleanly without corrupting existing facts when L2 is unconfigured or fails.
+    async reparseMaterial(taskId: string, materialId: string, token: string): Promise<TaskSnapshot> {
+      const task = await taskRow(db, taskId);
+      const rows = await materialRows(db, taskId);
+      const loaded = await loadFacts(db, task, rows);
+      const admission = taskPolicy(loaded.facts, loaded.erp).admit('reparse_material', token);
+      if (admission === 'stale') throw new StaleStepError(await snapshot(taskId));
+      if (admission !== 'ok') throw new ActionRefusedError({ code: admission.code, message: admission.message }, await snapshot(taskId));
+
+      const target = rows.find((row) => row.material_id === materialId);
+      if (!target) throw new ActionRefusedError({ code: 'material_not_found', message: ACTION_COPY.materialNotFound }, await snapshot(taskId));
+      if (target.excluded) throw new ActionRefusedError({ code: 'material_excluded', message: REPARSE_MATERIAL_ERRORS.excluded }, await snapshot(taskId));
+      const expectedRunId = admitted(loaded.runId, 'an inventory run');
+
+      const llmConfig = reparse?.llmConfig ?? null;
+      if (!llmConfig) throw new ActionRefusedError({ code: 'ai_unconfigured', message: REPARSE_MATERIAL_ERRORS.unconfigured }, await snapshot(taskId));
+
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(readFileSync(blobPath(dataDir, target.blob_sha256)));
+      } catch {
+        throw new ActionRefusedError({ code: 'original_missing', message: REPARSE_MATERIAL_ERRORS.originalMissing }, await snapshot(taskId));
+      }
+
+      const input: ParseInput = { materialId: target.material_id, fileName: target.file_name, mime: target.mime, bytes };
+      const l1Result = reparse?.executor.parseL1
+        ? await reparse.executor.parseL1(input, { prepareEscalation: true, forceL2: true })
+        : await runL1(input, productionReaders, undefined, { prepareEscalation: true, forceL2: true });
+
+      if (!l1Result.escalation) {
+        throw new ActionRefusedError({ code: 'reparse_not_applicable', message: REPARSE_MATERIAL_ERRORS.notApplicable }, await snapshot(taskId));
+      }
+      if (!modelIdFor(llmConfig, l1Result.escalation.modality)) {
+        throw new ActionRefusedError({ code: 'ai_unconfigured', message: REPARSE_MATERIAL_ERRORS.unconfigured }, await snapshot(taskId));
+      }
+
+      // Bypass cache on read; call external L2 afresh outside any DB transaction.
+      const l2 = await runL2Detailed(l1Result.escalation, llmConfig);
+      if (!l2.completed || !l2.modelId) {
+        console.warn(
+          `[baox:llm] reparse failed (material=${materialId}, modality=${l1Result.escalation.modality}, model=${l2.modelId ?? 'none'}, reason=${l2.failureReason ?? 'unknown'})`,
+        );
+        throw new ActionRefusedError({ code: 'ai_reparse_failed', message: REPARSE_MATERIAL_ERRORS.failed }, await snapshot(taskId));
+      }
+
+      const promptVersion = cachePromptVersion(llmConfig, l1Result.escalation.l1);
+      const outcome = l2.outcome;
+      const modelId = l2.modelId;
+      const modality = l1Result.escalation.modality;
+
+      return mutate(taskId, token, 'reparse_material', async ({ tx, loaded: latest, at, revision }) => {
+        if (latest.runId !== expectedRunId) return { code: 'not_ready', message: REPARSE_MATERIAL_ERRORS.notReady };
+        const currentRows = await materialRows(tx, taskId);
+        const current = currentRows.find((row) => row.material_id === materialId);
+        if (!current) return { code: 'material_not_found', message: ACTION_COPY.materialNotFound };
+        if (current.excluded) return { code: 'material_excluded', message: REPARSE_MATERIAL_ERRORS.excluded };
+
+        await reparse?.llmCache.put(
+          { blobSha256: current.blob_sha256, promptVersion, modelId, modality, outcome, createdAt: at },
+          tx,
+        );
+        const recognised = outcome.outcome === 'recognised' ? outcome : null;
+        await tx
+          .insertInto('parse_result')
+          .values({
+            result_id: randomUUID(),
+            task_id: taskId,
+            account_id: accountId,
+            run_id: expectedRunId,
+            material_id: materialId,
+            outcome: outcome.outcome,
+            kind: recognised?.kind ?? null,
+            layout: recognised?.layout ?? null,
+            parser_version: recognised?.parserVersion ?? null,
+            detail: JSON.stringify(outcome),
+            revision,
+            created_at: at,
+          })
+          .execute();
+      });
+    },
+
     // Answers one 待确认项, or edits one field (`edit.<materialId>.<field>`), per the item kind or the field's edit
     // class. An accepted answer is stored under its item id and carried into every later derivation; the choice
     // `exclude` also excludes the material.
@@ -891,20 +991,21 @@ export function createTaskService(db: Db, dataDir: string, accountId: string, { 
     // ---- The parser job's side (parse/jobs.ts) ----
 
     // The next material of the running inventory run: PDFs first, then images, each in upload order.
-    async nextToParse(taskId: string): Promise<ParseWork | null> {
+    // `skip` excludes material IDs already in flight in the concurrent L2 coordinator so none is dispatched twice.
+    async nextToParse(taskId: string, skip?: ReadonlySet<string>): Promise<ParseWork | null> {
       const task = await taskRow(db, taskId);
       const rows = await materialRows(db, taskId);
       const { facts, runId, parsed, erp: record } = await loadFacts(db, task, rows);
       // Work exactly while the parser job's own write would be admitted (an open task, its run still parsing).
       if (!runId || taskPolicy(facts, record).admit('record_parse', null) !== 'ok') return null;
-      const todo = rows.filter((row) => !row.excluded && !parsed.has(row.material_id));
+      const todo = rows.filter((row) => !row.excluded && !parsed.has(row.material_id) && !skip?.has(row.material_id));
       const next = todo.find((row) => row.medium === 'pdf') ?? todo[0];
       if (!next) return null;
       const input = { materialId: next.material_id, fileName: next.file_name, mime: next.mime, bytes: new Uint8Array() };
       try {
-        return { runId, input: { ...input, bytes: new Uint8Array(readFileSync(blobPath(dataDir, next.blob_sha256))) }, preset: null };
+        return { runId, blobSha256: next.blob_sha256, input: { ...input, bytes: new Uint8Array(readFileSync(blobPath(dataDir, next.blob_sha256))) }, preset: null };
       } catch {
-        return { runId, input, preset: { outcome: 'failed', retryable: false, reason: 'original file missing from the data directory' } };
+        return { runId, blobSha256: next.blob_sha256, input, preset: { outcome: 'failed', retryable: false, reason: 'original file missing from the data directory' } };
       }
     },
 

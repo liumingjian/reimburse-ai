@@ -26,6 +26,8 @@ export type ParseDoc = {
   observations: readonly TextObservation[];
   // Decoded QR / barcode payloads in reading order; empty when nothing was decodable.
   codes: readonly string[];
+  // True when a PDF had no usable text layer and was rasterised through the image OCR pipeline.
+  scanned?: boolean;
 };
 
 export function normalise(text: string): string {
@@ -136,7 +138,7 @@ export function spansAt(row: JoinedRow, start: number): RowSpan[] {
   while (start + widest < runs.length && widest < MAX_SPAN_RUNS) {
     const current = runs[start + widest];
     if (!current) break;
-    const previous = runs[start + widest - 1];
+    const previous = widest > 0 ? runs[start + widest - 1] : undefined;
     if (previous && current.x - (previous.x + previous.width) > Math.max(previous.height, current.height) * BLOCK_GAP) break;
     widest += 1;
   }

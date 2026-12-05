@@ -248,6 +248,40 @@ export function readQr(payload: string): Record<string, string> | null {
   return values;
 }
 
+// Appends `rule:vat_invoice/einvoice_qr` candidates and advisory findings (`qr_unreadable` / `qr_differs` / `qr_match`)
+// comparing decoded QR values against already-extracted face candidates. Shared by `einvoice.ts` and anchored L2 repair.
+export function applyQrEvidence(
+  qr: Record<string, string> | null,
+  candidates: Candidate[],
+  findings: Finding[],
+  options: { unreadableMessage?: string; requireAgreed?: boolean } = {},
+): void {
+  if (!qr) {
+    findings.push({
+      kind: 'advisory',
+      code: 'qr_unreadable',
+      message: options.unreadableMessage ?? '二维码无法识读，仅作提示：以 PDF 文本层为准',
+    });
+    return;
+  }
+  const face = new Map(candidates.map((c) => [c.key, c.value]));
+  const agreed: string[] = [];
+  const differed: string[] = [];
+  for (const [key, value] of Object.entries(qr)) {
+    candidates.push({ key, value, source: QR_SOURCE, parserVersion: VERSION, evidence: 'explicit', refs: [] });
+    const text = face.get(key);
+    if (text === undefined) continue;
+    const label = FIELD_LABELS[key] ?? key;
+    if (text === value) agreed.push(label);
+    else differed.push(`${label} 票面 ${text}，二维码 ${value}`);
+  }
+  if (differed.length > 0) {
+    findings.push({ kind: 'advisory', code: 'qr_differs', message: `二维码与票面不一致，仅作提示，以票面为准：${differed.join('；')}` });
+  } else if (!options.requireAgreed || agreed.length > 0) {
+    findings.push({ kind: 'advisory', code: 'qr_match', message: `二维码核对一致：${agreed.join('、')}` });
+  }
+}
+
 export const einvoice: Layout = {
   kind: KIND,
   name: NAME,
@@ -256,8 +290,13 @@ export const einvoice: Layout = {
 
   recognise(doc) {
     const lines = joinedRows(doc, 1, ROW_TOLERANCE);
+    if (!matchSpan(lines, TITLE) || !matchSpan(lines, NUMBER)) return false;
+    // Read item names from the parsed goods table when present so adjacent columns (规格型号/单位) do not glue onto
+    // the description and wrapped second lines (`*生产生活服务*预订住宿` + `费`) join before classification.
+    const { items } = table(doc);
+    const names = items.length > 0 ? items.map((row) => row.name) : itemNames(lines);
     // One supported row is enough: real ride-hailing invoices bundle unrelated fee rows beside it.
-    return Boolean(matchSpan(lines, TITLE) && matchSpan(lines, NUMBER)) && itemNames(lines).some((item) => vatItemCategory(item) !== null);
+    return names.some((item) => vatItemCategory(item) !== null);
   },
 
   parse(doc) {
@@ -324,23 +363,7 @@ export const einvoice: Layout = {
     // amended). It fills a field the face did not give, because the face wins wherever both speak. Where the two
     // disagree, that is a note and nothing else: it raises no 待确认项 and blocks nothing. Undecodable is a note too.
     const qr = doc.codes.map(readQr).find((values) => values !== null) ?? null;
-    if (!qr) {
-      findings.push({ kind: 'advisory', code: 'qr_unreadable', message: '二维码无法识读，仅作提示：以 PDF 文本层为准' });
-    } else {
-      const face = new Map(candidates.map((c) => [c.key, c.value]));
-      const agreed: string[] = [];
-      const differed: string[] = [];
-      for (const [key, value] of Object.entries(qr)) {
-        candidates.push({ key, value, source: QR_SOURCE, parserVersion: VERSION, evidence: 'explicit', refs: [] });
-        const text = face.get(key);
-        if (text === undefined) continue;
-        const label = FIELD_LABELS[key] ?? key;
-        if (text === value) agreed.push(label);
-        else differed.push(`${label} 票面 ${text}，二维码 ${value}`);
-      }
-      if (differed.length > 0) findings.push({ kind: 'advisory', code: 'qr_differs', message: `二维码与票面不一致，仅作提示，以票面为准：${differed.join('；')}` });
-      else findings.push({ kind: 'advisory', code: 'qr_match', message: `二维码核对一致：${agreed.join('、')}` });
-    }
+    applyQrEvidence(qr, candidates, findings);
 
     return { kindLabel: type ? `全电发票（${type}）` : '全电发票', candidates, findings };
   },

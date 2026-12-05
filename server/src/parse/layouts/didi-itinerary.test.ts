@@ -63,8 +63,9 @@ describe('ride_itinerary/didi', () => {
     expect(outcome.candidates.find((c) => c.key === 'segments[0].date')).toMatchObject({ evidence: 'derived' });
   });
 
-  it('leaves the synthetic 曹操 行程单 (m06, titled just 行程单) unrecognised, and the 高德 行程单 and a 曹操 invoice to their own layouts', () => {
-    expect(outcomeOf(caseDoc('fixture-m06-caocao-itinerary'))).toMatchObject(UNRECOGNISED);
+  it('leaves the synthetic 曹操 行程单 (m06, titled just 行程单) to the generic band, and the 高德 行程单 and a 曹操 invoice to their own layouts', () => {
+    expect(didiItinerary.recognise(caseDoc('fixture-m06-caocao-itinerary'))).toBe(false);
+    expect(outcomeOf(caseDoc('fixture-m06-caocao-itinerary'))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
     expect(outcomeOf(caseDoc('fixture-m04-amap-itinerary'))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'amap' });
     expect(outcomeOf(caseDoc('fixture-m05-caocao-invoice'))).toMatchObject({ outcome: 'recognised', kind: 'vat_invoice' });
   });
@@ -94,14 +95,17 @@ describe('ride_itinerary/didi', () => {
     });
   });
 
-  it('a third-party title without a carrier, or not ending in 行程单, is not taken', () => {
-    expect(outcomeOf(edited({ [TITLE]: '第三方网约车服务提供方—行程单' }))).toMatchObject(UNRECOGNISED);
+  it('a third-party title without a carrier, or not ending in 行程单, is not taken by the exact 滴滴 layout', () => {
+    expect(didiItinerary.recognise(edited({ [TITLE]: '第三方网约车服务提供方—行程单' }))).toBe(false);
     expect(outcomeOf(edited({ [TITLE]: '第三方网约车服务提供方曹操出行' }))).toMatchObject(UNRECOGNISED);
   });
 
   it('needs the title and the table header: either alone is not a 滴滴 行程单', () => {
-    expect(outcomeOf(edited({ [TITLE]: '行程单' }))).toMatchObject(UNRECOGNISED);
-    expect(outcomeOf(edited({ 终点: '目的地' }))).toMatchObject(UNRECOGNISED);
+    expect(didiItinerary.recognise(edited({ [TITLE]: '行程单' }))).toBe(false);
+    expect(didiItinerary.recognise(edited({ 终点: '目的地' }))).toBe(false);
+    // Stripped of Didi's exact title or exact 终点 header, the generic band picks up the standard itinerary table.
+    expect(outcomeOf(edited({ [TITLE]: '行程单' }))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
+    expect(outcomeOf(edited({ 终点: '目的地' }))).toMatchObject({ outcome: 'recognised', kind: 'ride_itinerary', layout: 'generic' });
   });
 
   it('a range crossing New Year gives each leg its own year', () => {
@@ -163,5 +167,55 @@ describe('ride_itinerary/didi', () => {
   it('a leg whose amount is unreadable is named, and the total is not also claimed to disagree', () => {
     const outcome = recognised(edited({ '18.90': '--' }));
     expect(outcome.findings).toEqual([{ kind: 'validation', code: 'segment_field_unreadable.2.amount', message: '第 2 段的金额没读到；整块不采用。' }]);
+  });
+
+  it('reads a pixel-scale screenshot/photo with mild OCR jitter and keeps whole-table conservation', () => {
+    const base = caseDoc(BASE);
+    const scale = 3;
+    const image: ParseDoc = {
+      ...base,
+      mediaType: 'image',
+      observations: base.observations.map((o, i) => ({
+        ...o,
+        x: o.x * scale,
+        y: o.y * scale + ((i % 3) - 1) * 4,
+        width: o.width * scale,
+        height: o.height * scale,
+      })),
+    };
+    const outcome = recognised(image);
+    expect(outcome).toMatchObject({ kind: 'ride_itinerary', layout: 'didi', missing: [], findings: [] });
+    expect(values(outcome)).toMatchObject({
+      applyDate: '2026-10-13',
+      segmentCount: '2',
+      itineraryTotal: '81.60',
+      'segments[0].date': '2026-07-02',
+      'segments[0].amount': '62.70',
+      'segments[1].date': '2026-07-03',
+      'segments[1].amount': '18.90',
+    });
+
+    const offByCent: ParseDoc = {
+      ...image,
+      observations: image.observations.map((o) => (o.raw === '18.90' ? { ...o, text: '18.91', raw: '18.91' } : o)),
+    };
+    const refused = recognised(offByCent);
+    expect(refused.findings.map((f) => f.code)).toEqual(['segment_total_mismatch']);
+    expect(legKeys(refused)).toEqual([]);
+
+    // OCR may split the title line across two boxes on the same visual row.
+    const titleBox = image.observations.find((o) => o.raw === TITLE)!;
+    const splitTitle: ParseDoc = {
+      ...image,
+      observations: image.observations.flatMap((o) =>
+        o === titleBox
+          ? [
+              { ...o, id: 'p1.1a', width: o.width / 2, text: '滴滴出行', raw: '滴滴出行' },
+              { ...o, id: 'p1.1b', x: o.x + o.width / 2 + 4, y: o.y - 3, width: o.width / 2, text: '-行程单', raw: '-行程单' },
+            ]
+          : [o],
+      ),
+    };
+    expect(recognised(splitTitle)).toMatchObject({ kind: 'ride_itinerary', layout: 'didi', kindLabel: '滴滴行程单', missing: [], findings: [] });
   });
 });

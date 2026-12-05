@@ -8,6 +8,7 @@ import { LAYOUTS } from '.';
 
 const BAIDU = 'baidu-itinerary-wrapped';
 const RUQI = 'ruqi-itinerary-wrapped';
+const EXACT_LAYOUTS = LAYOUTS.filter((layout) => (layout.band ?? 'exact') === 'exact');
 function recognised(doc: ParseDoc): Recognised {
   const outcome = dispatch(doc, LAYOUTS);
   if (outcome.outcome !== 'recognised') throw new Error(`expected recognised, got ${outcome.outcome}`);
@@ -16,12 +17,12 @@ function recognised(doc: ParseDoc): Recognised {
 const legCandidates = (outcome: Recognised) => outcome.candidates.filter((c) => c.key.startsWith('segments['));
 
 describe.each([['baidu', BAIDU, 'p1.19'], ['ruqi', RUQI, 'p1.18']])('%s itinerary recognition', (name, base, header) => {
-  it('requires its own title, complete table header and an original PDF', () => {
+  it('requires its own title and complete table header, and admits both PDF and image media', () => {
     const doc = caseDoc(base!);
     expect(recognised(doc)).toMatchObject({ layout: name, missing: [], findings: [] });
-    expect(dispatch(editedCase(base!, { 'p1.1': '行程单' }), LAYOUTS).outcome).toBe('unrecognised');
-    expect(dispatch(editedCase(base!, { [header!]: '费用' }), LAYOUTS).outcome).toBe('unrecognised');
-    expect(dispatch({ ...doc, mediaType: 'image' }, LAYOUTS).outcome).toBe('unrecognised');
+    expect(dispatch(editedCase(base!, { 'p1.1': '行程单' }), EXACT_LAYOUTS).outcome).toBe('unrecognised');
+    expect(dispatch(editedCase(base!, { [header!]: '费用' }), EXACT_LAYOUTS).outcome).toBe('unrecognised');
+    expect(dispatch({ ...doc, mediaType: 'image' }, EXACT_LAYOUTS)).toMatchObject({ outcome: 'recognised', layout: name, missing: [], findings: [] });
   });
 });
 
@@ -98,5 +99,75 @@ describe('Baidu platform and per-trip carrier', () => {
     });
     const double = { ...doc, observations: [...doc.observations.filter((o) => o.y > 500), ...second] };
     expect(plan(double, '74.56').map((line) => line.draft.summary.split(' · ')[0])).toEqual(['曹操出行', '示例出行']);
+  });
+});
+
+function scaledImage(doc: ParseDoc, scale = 3, jitter = (index: number) => ((index % 3) - 1) * 5): ParseDoc {
+  return {
+    ...doc,
+    mediaType: 'image',
+    observations: doc.observations.map((o, i) => ({
+      ...o,
+      x: o.x * scale,
+      y: o.y * scale + jitter(i),
+      width: o.width * scale,
+      height: o.height * scale,
+    })),
+  };
+}
+
+describe('image itinerary admission (screenshots and photos)', () => {
+  it('reads a pixel-scale Baidu screenshot with mild OCR jitter and enforces whole-table conservation', () => {
+    const image = scaledImage(caseDoc(BAIDU));
+    const outcome = recognised(image);
+    expect(outcome).toMatchObject({ layout: 'baidu', missing: [], findings: [] });
+    expect(factsOf(outcome).values).toMatchObject({
+      applyDate: '2026-06-25',
+      segmentCount: '1',
+      itineraryTotal: '37.28',
+      'segments[0].date': '2026-06-18',
+      'segments[0].carrier': '曹操出行',
+      'segments[0].city': '广州',
+      'segments[0].amount': '37.28',
+    });
+
+    const unconserved = scaledImage(editedCase(BAIDU, { 'p1.29': '￥37.29' }));
+    const refused = recognised(unconserved);
+    expect(refused.findings.map((f) => f.code)).toEqual(['segment_total_mismatch']);
+    expect(legCandidates(refused)).toEqual([]);
+  });
+
+  it('reads a pixel-scale Ruqi screenshot with 2-line headers and a contiguous OCR summary line', () => {
+    const base = caseDoc(RUQI);
+    const ocrSummary = {
+      ...base,
+      observations: base.observations
+        .filter((o) => !['p1.8', 'p1.9', 'p1.10'].includes(o.id))
+        .map((o) => (o.id === 'p1.7'
+          ? { ...o, text: normalise('行程总计：共3次行程，合计72.69元'), raw: '行程总计：共3次行程，合计72.69元' }
+          : o)),
+    };
+    const image = scaledImage(ocrSummary);
+    const outcome = recognised(image);
+    expect(outcome).toMatchObject({ layout: 'ruqi', missing: [], findings: [] });
+    expect(factsOf(outcome).values).toMatchObject({
+      applyDate: '2026-06-25',
+      segmentCount: '3',
+      itineraryTotal: '72.69',
+      'segments[0].city': '广州市',
+      'segments[0].amount': '35.12',
+      'segments[1].city': '佛山市',
+      'segments[1].amount': '12.23',
+      'segments[2].city': '广州市',
+      'segments[2].amount': '25.34',
+    });
+
+    const unconserved = scaledImage({
+      ...ocrSummary,
+      observations: ocrSummary.observations.map((o) => (o.id === 'p1.52' ? { ...o, text: '25.35', raw: '25.35' } : o)),
+    });
+    const refused = recognised(unconserved);
+    expect(refused.findings.map((f) => f.code)).toEqual(['segment_total_mismatch']);
+    expect(legCandidates(refused)).toEqual([]);
   });
 });

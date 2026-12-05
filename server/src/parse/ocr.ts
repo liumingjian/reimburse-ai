@@ -3,8 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import type { InferenceSession as Session, Tensor as TensorType } from 'onnxruntime-node';
-import { decode, loadCv, ordered, paperQuad, rectCorners, warp, type Cv, type Mat, type Point } from '../paper';
+import { decode, loadCv, ordered, rectCorners, warp, type Cv, type Mat, type Point } from '../paper';
 import { normalise, type TextObservation } from './doc';
+import { deskewMat, enhanceForOcr, estimateSkewFromBoxes, flattenPaperForOcr } from './preprocess';
+export { prepareImageForVision } from './preprocess';
 
 // The OCR adapter (ADR-0017, #186): a photo in, positioned 文字观测 (text observations) out, all in this process.
 // 1. `sharp` decodes the photo (EXIF orientation applied).
@@ -45,9 +47,10 @@ export async function ocrImage(bytes: Uint8Array): Promise<TextObservation[]> {
   const loaded = await ocrEngine();
   const { cv } = loaded;
   const photo = await decode(cv, bytes);
-  const paper = flattenPaper(cv, photo) ?? photo;
+  const paper = flattenPaperForOcr(cv, photo) ?? photo;
+  const enhanced = enhanceForOcr(cv, paper) ?? paper;
   try {
-    const page = await readOrientedPage(loaded, paper);
+    const page = await readOrientedPage(loaded, enhanced);
     const observations: TextObservation[] = [];
     for (const read of page.reads) {
       const { box } = read;
@@ -69,6 +72,7 @@ export async function ocrImage(bytes: Uint8Array): Promise<TextObservation[]> {
     }
     return observations;
   } finally {
+    if (enhanced !== paper) enhanced.delete();
     if (paper !== photo) paper.delete();
     photo.delete();
   }
@@ -100,19 +104,72 @@ function sideways(boxes: Box[]): boolean {
   return verticalCount >= 3 && vertical > horizontal * 1.5;
 }
 
+function readingChars(page: PageRead): number {
+  return page.reads.reduce((sum, read) => sum + read.text.trim().length, 0);
+}
+
 function readingScore(page: PageRead): number {
-  const length = page.reads.reduce((sum, read) => sum + read.text.trim().length, 0);
+  const length = readingChars(page);
   return length === 0 ? 0 : page.reads.reduce((sum, read) => sum + read.score * read.text.trim().length, 0) / length;
+}
+
+// Horizontal text boxes: used to decide whether 180° orientation check applies (sparse single vertical text stays in its
+// original page coordinates, #370).
+function hasHorizontalBoxes(boxes: readonly Box[]): boolean {
+  return boxes.some(({ corners }) => {
+    const width = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+    const height = Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y);
+    return width >= height * 1.2;
+  });
+}
+
+// Thresholds for checking 180° inversion on horizontal pages. Normal upright photos score well above these and pay zero
+// extra OCR latency; upside-down CJK/digits drop score or lose boxes and flip cleanly.
+const UPRIGHT_CONFIDENT_SCORE = 0.88;
+const UPRIGHT_CONFIDENT_BOX_RATIO = 0.7;
+const INVERTED_SCORE_MARGIN = 0.04;
+
+function prefersInverted(upright: PageRead, inverted: PageRead): boolean {
+  if (inverted.reads.length === 0) return false;
+  if (upright.reads.length === 0) return true;
+  const upScore = readingScore(upright);
+  const invScore = readingScore(inverted);
+  if (invScore > upScore + INVERTED_SCORE_MARGIN) return true;
+  return invScore >= upScore && readingChars(inverted) >= readingChars(upright) * 1.5 && invScore >= 0.75;
+}
+
+async function readDeskewed(engine: Engine, paper: Mat, boxes: Box[], check180: boolean): Promise<PageRead> {
+  const skewDeg = estimateSkewFromBoxes(boxes);
+  const target = skewDeg === 0 ? paper : deskewMat(engine.cv, paper, skewDeg);
+  try {
+    const targetBoxes = target === paper ? boxes : await detect(engine, target);
+    const upright = await readPage(engine, target, targetBoxes);
+    if (!check180 || !hasHorizontalBoxes(targetBoxes)) return upright;
+    const highConfCount = upright.reads.filter((read) => read.score >= 0.85).length;
+    const highConfRatio = targetBoxes.length > 0 ? highConfCount / targetBoxes.length : 1;
+    if (readingScore(upright) >= UPRIGHT_CONFIDENT_SCORE && highConfRatio >= UPRIGHT_CONFIDENT_BOX_RATIO) return upright;
+
+    const invertedMat = new engine.cv.Mat();
+    try {
+      engine.cv.rotate(target, invertedMat, engine.cv.ROTATE_180);
+      const inverted = await readPage(engine, invertedMat, await detect(engine, invertedMat));
+      return prefersInverted(upright, inverted) ? inverted : upright;
+    } finally {
+      invertedMat.delete();
+    }
+  } finally {
+    if (target !== paper) target.delete();
+  }
 }
 
 async function readOrientedPage(engine: Engine, paper: Mat): Promise<PageRead> {
   const boxes = await detect(engine, paper);
-  if (!sideways(boxes)) return readPage(engine, paper, boxes);
+  if (!sideways(boxes)) return readDeskewed(engine, paper, boxes, true);
   const turn = async (direction: number) => {
     const rotated = new engine.cv.Mat();
     try {
       engine.cv.rotate(paper, rotated, direction);
-      return await readPage(engine, rotated, await detect(engine, rotated));
+      return await readDeskewed(engine, rotated, await detect(engine, rotated), false);
     } finally {
       rotated.delete();
     }
@@ -156,13 +213,6 @@ function ocrEngine(): Promise<Engine> {
     throw error;
   });
   return engine;
-}
-
-// 透视矫正: the paper is the largest bright region; its outline, reduced to four corners, is warped to a rectangle.
-// Null when no paper-sized quadrilateral stands out (e.g. a flat scan): the photo is then read as is.
-function flattenPaper(cv: Cv, photo: Mat): Mat | null {
-  const quad = paperQuad(cv, photo);
-  return quad ? warp(cv, photo, quad) : null;
 }
 
 type Box = { corners: [Point, Point, Point, Point] };

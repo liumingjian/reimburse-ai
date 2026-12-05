@@ -1,0 +1,17 @@
+{
+  "about": "#480: cross-brand bilingual hotel folio with single-field timestamped 入离日期 range, 消费总额, English Guest Name/Room No./Nights/Paid Amount, and 结账单 title without colliding with dining_receipt/labelled.",
+  "outcome": "recognised",
+  "layout": "hotel_folio/labelled",
+  "missing": [],
+  "findings": [],
+  "facts": {
+    "hotelName": "维也纳酒店（深圳南山店）",
+    "guestName": "林青",
+    "roomNumber": "0912",
+    "checkIn": "2026-10-01",
+    "checkOut": "2026-10-04",
+    "nights": "3",
+    "folioTotal": "1560.00",
+    "paidAmount": "1560.00"
+  }
+}

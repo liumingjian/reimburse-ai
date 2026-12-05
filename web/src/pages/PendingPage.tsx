@@ -39,6 +39,7 @@ import { LatestUploadRejections } from './LatestUploadRejections';
 import { DiningPreview } from './DiningPreview';
 import { DuplicateBlockers } from './DuplicateBlockers';
 import { PAGE_COPY } from './page-copy';
+import { canReparseMaterial, isReparseablePendingItem } from './reparse';
 
 // 待确认项页（核对页，铺满）：上面是紧凑的待确认项队列（图标、标题、文件名；已处理的变淡并带「已处理」标签），
 // 下面左边是原件栏（宽度跟着缩放后的原件走），右边占剩余宽度：标题与原因、补填表单（选择或逐段分摊），再往下是读出的字段。
@@ -57,6 +58,8 @@ const EVIDENCE_LABELS: Readonly<Record<Material['fields'][number]['evidence'], s
   ambiguous: '存疑',
   missing: '缺失',
 };
+
+const PHOTO_RETAKE_ITEM_PREFIXES = ['unrecognised.', 'missing_required.', 'validation_failure.'] as const;
 
 function Resolved() {
   return <StatusTag tone="success">已处理</StatusTag>;
@@ -430,7 +433,7 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   // 还剩几个由服务端给出（inventory.summary），页面不自己数。
   const remaining = snapshot.inventory.summary?.openPendingItemCount ?? 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { busy, error, run } = useAction(taskId);
+  const { busy, error, errorAt, run } = useAction(taskId);
   const state: SubmitState = { busy, error };
 
   // 默认选中第一个未处理项；答复被采用后跳到下一个未处理项（见 settle）。
@@ -449,6 +452,9 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   };
   const exclude = async (item: PendingItem) => {
     settle(await run((adapter) => adapter.excludeMaterial(taskId, item.materialId, snapshot.step.stepToken)));
+  };
+  const reparse = async (item: PendingItem) => {
+    settle(await run((adapter) => adapter.reparseMaterial(taskId, item.materialId, snapshot.step.stepToken), `reparse-${item.materialId}`));
   };
   // The files go up together and the server inventories again: the page follows it to 材料盘点.
   const attachScreenshots = async (item: PendingItem, files: readonly File[]) => {
@@ -481,6 +487,12 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
   // 选中项的详情：左边原件，右边标题、原因与表单，再往下是读出的字段。
   const detailOf = (item: PendingItem) => {
     const material = materialOf(item);
+    const showReparse = isReparseablePendingItem(item) && canReparseMaterial(snapshot, material);
+    const showRetake =
+      item.status === 'open' &&
+      snapshot.allowedActions.includes('reopen_upload') &&
+      (item.retakeSuggested === true ||
+        (material?.mediaType === 'image' && PHOTO_RETAKE_ITEM_PREFIXES.some((prefix) => item.itemId.startsWith(prefix))));
     return (
       <section className="app-pending-detail" aria-label="待确认项详情">
         <div className="app-review-split">
@@ -506,6 +518,20 @@ export function PendingPage({ snapshot }: { snapshot: TaskSnapshot }) {
                 const outcome = await run((adapter) => adapter.supplementDiningEvidence(taskId, { pendingItemId: item.itemId, files }, snapshot.step.stepToken));
                 if (outcome.ok && outcome.snapshot.batches.at(-1)?.files.some((file) => file.status === 'accepted')) navigate(taskHash(taskId, 'inventory'));
               }} />
+            {showReparse || showRetake ? (
+              <ActionGroup error={errorAt(`reparse-${item.materialId}`)}>
+                {showReparse ? (
+                  <Button kind="ghost" size="sm" disabled={busy} onClick={() => void reparse(item)}>
+                    用 AI 重新识别
+                  </Button>
+                ) : null}
+                {showRetake ? (
+                  <Button kind="ghost" size="sm" href={taskHash(taskId, 'upload')}>
+                    去上传页替换原件
+                  </Button>
+                ) : null}
+              </ActionGroup>
+            ) : null}
             <MaterialFields material={material} />
           </div>
         </div>

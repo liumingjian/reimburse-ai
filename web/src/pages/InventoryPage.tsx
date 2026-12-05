@@ -26,6 +26,7 @@ import { LatestUploadRejections } from './LatestUploadRejections';
 import { useAction } from '../shell/useAction';
 import { ActionError } from '../shell/ActionError';
 import { PAGE_COPY } from './page-copy';
+import { canReparseMaterial } from './reparse';
 
 // Material inventory (材料盘点) page: inventory progress and the material list only. While inventory runs it shows
 // phased progress; afterwards a Carbon expandable table with one row per expense event (费用事件) group (adjacent
@@ -118,6 +119,24 @@ function RestoreMaterial({ material, snapshot }: { material: Material; snapshot:
   return <><Button kind="ghost" size="sm" disabled={busy} onClick={() => void run(adapter => adapter.restoreMaterial(snapshot.task.taskId, material.materialId, snapshot.step.stepToken))}>恢复材料</Button><ActionError message={error} /></>;
 }
 
+function ReparseMaterial({ material, snapshot }: { material: Material; snapshot: TaskSnapshot }) {
+  const { busy, error, run } = useAction(snapshot.task.taskId);
+  if (!canReparseMaterial(snapshot, material)) return null;
+  return (
+    <div>
+      <Button
+        kind="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => void run((adapter) => adapter.reparseMaterial(snapshot.task.taskId, material.materialId, snapshot.step.stepToken))}
+      >
+        用 AI 重新识别
+      </Button>
+      <ActionError message={error} />
+    </div>
+  );
+}
+
 function MaterialTable({ label, materials, note, snapshot }: { label: string; materials: readonly Material[]; note: string | null; snapshot: TaskSnapshot }) {
   return (
     <Table size="sm" aria-label={label} className="app-material-table">
@@ -173,6 +192,7 @@ function MaterialTable({ label, materials, note, snapshot }: { label: string; ma
                 material.checkText
               )}
               <PaymentStay material={material} snapshot={snapshot} />
+              <ReparseMaterial material={material} snapshot={snapshot} />
             </TableCell>
             <TableCell>
               <StatusMark status={material.status} />

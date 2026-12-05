@@ -1,7 +1,7 @@
 import { SummaryResolutionSchema, SummaryPrintInformationSchema } from '@baox/contract';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { ADMIN_ERRORS, AssignProjectLinesInputSchema, ConfirmReviewInputSchema, CreateTaskInputSchema, CropInputSchema, PlacementSlotSchema, INVOICE_BLOB_PATH, PAIRING_PATH, PAIRING_ERRORS, FORBIDDEN_CODE, ERP_ACTION_ERRORS, ERP_CREDENTIAL_ERRORS, ERP_CREDENTIALS_MISSING_CODE, ERP_IN_USE_CODE, EXECUTOR_OFFLINE_CODE, PendingAnswerSchema, ProjectAssignmentInputSchema, ProjectBookEditInputSchema, ProjectBookIntakeInputSchema, ProjectBookLifecycleInputSchema, PublicProjectConversionInputSchema, SetHomeCityInputSchema, SNAPSHOT_EVENT, STALE_STEP_CODE, STALE_STEP_HTTP_STATUS, STALE_STEP_NOTICE, UPLOAD_MAX_FILE_BYTES, UPLOAD_REJECT_MESSAGES, type ProjectBookResult, type TaskSnapshot } from '@baox/contract';
+import { ADMIN_ERRORS, AssignProjectLinesInputSchema, ConfirmReviewInputSchema, CreateTaskInputSchema, CropInputSchema, PlacementSlotSchema, INVOICE_BLOB_PATH, PAIRING_PATH, PAIRING_ERRORS, FORBIDDEN_CODE, ERP_ACTION_ERRORS, ERP_CREDENTIAL_ERRORS, ERP_CREDENTIALS_MISSING_CODE, ERP_IN_USE_CODE, EXECUTOR_OFFLINE_CODE, PendingAnswerSchema, ProjectAssignmentInputSchema, ProjectBookEditInputSchema, ProjectBookIntakeInputSchema, ProjectBookLifecycleInputSchema, PublicProjectConversionInputSchema, ReparseMaterialInputSchema, SetHomeCityInputSchema, SNAPSHOT_EVENT, STALE_STEP_CODE, STALE_STEP_HTTP_STATUS, STALE_STEP_NOTICE, UPLOAD_MAX_FILE_BYTES, UPLOAD_REJECT_MESSAGES, type ProjectBookResult, type TaskSnapshot } from '@baox/contract';
 import { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -23,6 +23,8 @@ import { createRemoteExecutor } from './erp/remote-executor';
 import { hasUnfinishedErpJobs, recoverErpJobs } from './erp/recovery';
 import { workerExecutor, type ParseExecutor } from './parse/executor';
 import { createParseJobs, type ParseJobs } from './parse/jobs';
+import { createLlmCache } from './parse/llm-cache';
+import type { LlmConfig } from './parse/llm-config';
 import { createBookService, type BookService } from './books';
 import { mountProjectImportRoutes } from './project-import';
 import { createExecutorHub, realTimer, type ExecutorHub, type Schedule } from './channel/channel';
@@ -63,6 +65,8 @@ export type AppOptions = {
   erpConfig?: ErpConfig;
   // Where the parser job parses; the server's one worker_thread by default. Tests inject inline or gated executors.
   parser?: ParseExecutor;
+  // Optional OpenAI-compatible endpoint settings for L2 模型兜底 (`parse/llm-config.ts`); null disables L2 cleanly.
+  llmConfig?: LlmConfig | null;
   // Kept as the test seam for ERP pre-import validation. Local project-book intake no longer queries this catalog.
   // The legacy `~/.baox` read once when the first admin is created (ADR-0018). null (default) imports nothing;
   // `main.ts` passes `$BAOX_HOME` or `~/.baox`.
@@ -92,7 +96,7 @@ type SnapshotListener = (snapshot: TaskSnapshot) => void;
 
 const failure = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 503, code: string, message: string) => c.json({ error: { code, message } }, status);
 
-export function createApp({ db, dataDir, webDist = null, now = () => new Date(), erpLease = createInMemoryErpLease(), erpExecutor, reconcileExecutor, erpConfig = DEFAULT_ERP_CONFIG, parser, legacyHome = null, publicOrigin = null, localExecutor = null, schedule = realTimer, erpCredentialKey = null, autoRerun = RECEIPT_INVOICE_NO !== null }: AppOptions): App {
+export function createApp({ db, dataDir, webDist = null, now = () => new Date(), erpLease = createInMemoryErpLease(), erpExecutor, reconcileExecutor, erpConfig = DEFAULT_ERP_CONFIG, parser, llmConfig = null, legacyHome = null, publicOrigin = null, localExecutor = null, schedule = realTimer, erpCredentialKey = null, autoRerun = RECEIPT_INVOICE_NO !== null }: AppOptions): App {
   const maintenance = createMaintenanceGate(db);
   // Session lookups usually write a sliding expiry or remove an expired row. Give those narrow housekeeping writes
   // their own admission so a read route cannot cross an admitted maintenance boundary.
@@ -149,9 +153,16 @@ export function createApp({ db, dataDir, webDist = null, now = () => new Date(),
     // The same test that decides whether a job is sent 凭据 (and 暂存s): only then is the executor a 本地执行器.
     unattended: async (accountId) => autoRerun && (await erpCredentials.forJob(accountId)) !== null,
   };
+  const llmCache = createLlmCache(db);
+  const parseExecutor = parser ?? workerExecutor({ llmConfig });
   // Every task service is scoped to one account; the parser job gets the owner's service for each task it drives.
   const serviceFor = (accountId: string) =>
-    createTaskService(db, dataDir, accountId, { onChange: (snapshot) => publish(snapshot, accountId), erp: erpService, ensureProfile: erpCredentials.ensureProfile });
+    createTaskService(db, dataDir, accountId, {
+      onChange: (snapshot) => publish(snapshot, accountId),
+      erp: erpService,
+      ensureProfile: erpCredentials.ensureProfile,
+      reparse: { executor: parseExecutor, llmConfig, llmCache },
+    });
   // A restart ends every ERP job the old process ran: each gets its result before any request is served (a fill with
   // a durable attempt -> reconcile; never a replay). Recovery itself is a background write and therefore runs only
   // while the durable barrier is open. A closed barrier with unfinished jobs becomes durable `unknown`, rather than
@@ -180,7 +191,7 @@ export function createApp({ db, dataDir, webDist = null, now = () => new Date(),
     }
   }
   const tasksOf = (c: Context<AppEnv>) => serviceFor(accountOf(c).accountId);
-  const parseJobs = createParseJobs(serviceFor, () => parseBacklogOfAllAccounts(db, dataDir), parser ?? workerExecutor(), () => maintenance.enter('background'));
+  const parseJobs = createParseJobs(serviceFor, () => parseBacklogOfAllAccounts(db, dataDir), parseExecutor, () => maintenance.enter('background'), { llmConfig, llmCache });
   jobs = parseJobs;
   maintenance.onOpen(() => parseJobs.resumeAll());
   // Startup recovery runs before the server accepts requests. A failed recovery leaves the durable gate unusable
@@ -605,6 +616,7 @@ const TASK_ACTIONS: Readonly<Record<string, TaskAction>> = {
   'confirm-review': taskAction(withToken(ConfirmReviewInputSchema.shape), (tasks, id, { digest, acceptDeadlineWarnings, stepToken }) => tasks.confirmReview(id, digest, stepToken, acceptDeadlineWarnings)),
   'exclude-material': taskAction(withToken({ materialId: z.string().min(1) }), (tasks, id, { materialId, stepToken }) => tasks.excludeMaterial(id, materialId, stepToken)),
   'restore-material': taskAction(withToken({ materialId: z.string().min(1) }), (tasks, id, { materialId, stepToken }) => tasks.restoreMaterial(id, materialId, stepToken)),
+  'reparse-material': taskAction(withToken(ReparseMaterialInputSchema.shape), (tasks, id, { materialId, stepToken }) => tasks.reparseMaterial(id, materialId, stepToken)),
   // 去报销. While another task of the same 应用账号 holds the ERP lease: 409 `erp_in_use`, naming no task. Another
   // account's job never refuses this one (ADR-0019).
   'start-erp-write': taskAction(withToken({}), (tasks, id, { stepToken }) => tasks.startErpWrite(id, stepToken)),

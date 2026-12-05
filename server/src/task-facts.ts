@@ -1,6 +1,5 @@
 import { loadSummary } from './summary/view';
-import type { ReimbursementSummary } from '@baox/contract';
-import type { Line, PendingAnswer } from '@baox/contract';
+import { DINING_INVOICE_FIELD, PAYMENT_STAY_FIELD, type Line, type PendingAnswer, type ReimbursementSummary } from '@baox/contract';
 import { sql } from 'kysely';
 import type { Db } from './db/database';
 import type { LegacyTaskTable, MaterialTable, TaskTable, UploadBatchTable, UploadRejectionTable } from './db/schema';
@@ -16,6 +15,7 @@ import { pinnedCompanyRules, type CompanyRules } from './rules/company-rules';
 import { confirmationDigest, confirmationStatus, type ConfirmationDigest, type ConfirmationFact } from './confirmation';
 import { loadErp, type ErpRecord } from './erp/fill-state';
 import { loadPrintFacts, screenshotGroupsOf, stayGroupsOnly, type PrintFacts } from './print/facts';
+import { editAddress } from './pending/edits';
 import { supersededByScreenshot } from './stay-trio';
 
 // Loading task facts (任务事实): every read that builds what the task service decides on and projects from. Reads
@@ -123,13 +123,45 @@ async function loadOwnFacts(tx: Tx, task: TaskTable, materials?: readonly Materi
   const homeCity = await currentHomeCity(tx, task);
   const rules = await pinnedCompanyRules(tx, task.task_id);
   const current = run && inventoried(facts) ? run : null;
-  const results = current ? await tx.selectFrom('parse_result').select(['material_id', 'detail', 'created_at']).where('run_id', '=', current.run_id).orderBy('revision').execute() : [];
+  const results = current
+    ? await tx
+        .selectFrom('parse_result')
+        .select(['material_id', 'detail', 'revision', 'created_at'])
+        .where('run_id', '=', current.run_id)
+        .orderBy('revision')
+        .execute()
+    : [];
+  // Track materials manually re-parsed in any run of this task (2nd+ parse_result row for the same `(run_id, material_id)`):
+  // earlier field-fact / manual-fill answers on that material stay superseded across later re-inventories too, while
+  // preserving cross-material placement answers (`paymentStay`, `diningInvoice`) and any newer edits made after re-parse.
+  const reparseRevision = new Map<string, number>();
+  if (current) {
+    const reparsed = await sql<{ material_id: string; rev: number }>`
+      SELECT material_id, MAX(revision) AS rev
+      FROM parse_result
+      WHERE task_id = ${task.task_id}
+      GROUP BY run_id, material_id
+      HAVING COUNT(*) > 1
+    `.execute(tx);
+    for (const row of reparsed.rows) {
+      reparseRevision.set(row.material_id, Math.max(reparseRevision.get(row.material_id) ?? -1, row.rev));
+    }
+  }
   // Answers outlive runs: a re-derived item with the same id meets its latest answer.
   const answers = new Map<string, PendingAnswer>();
   const restorations = await tx.selectFrom('material_restoration').selectAll().where('task_id', '=', task.task_id).execute();
   if (current) {
     const uploads = await lastScreenshotUploads(tx, task.task_id);
     for (const row of await tx.selectFrom('pending_answer').select(['item_id', 'material_id', 'answer', 'revision']).where('task_id', '=', task.task_id).orderBy('revision').execute()) {
+      const reparsedAt = reparseRevision.get(row.material_id);
+      if (
+        reparsedAt !== undefined &&
+        row.revision < reparsedAt &&
+        row.item_id !== editAddress(row.material_id, PAYMENT_STAY_FIELD) &&
+        row.item_id !== editAddress(row.material_id, DINING_INVOICE_FIELD)
+      ) {
+        continue;
+      }
       const answer = JSON.parse(row.answer) as PendingAnswer;
       if (restorations.some(r => r.material_id === row.material_id && r.revision > row.revision) && typeof answer === 'object' && answer !== null && 'choice' in answer && answer.choice === 'exclude') continue;
       if (supersededByScreenshot(row.item_id, answer, row.revision, uploads)) answers.delete(row.item_id);

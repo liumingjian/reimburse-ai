@@ -24,6 +24,7 @@ export async function captureDoc(input: Pick<ParseInput, 'fileName' | 'mime' | '
   const doc = await readDoc(input, readers);
   return {
     mediaType: doc.mediaType,
+    ...(doc.scanned ? { scanned: true } : {}),
     pageCount: doc.pageCount,
     codes: [...doc.codes],
     observations: doc.observations.map(({ id, page, x, y, width, height, text, raw, score }) => ({ id, page, x, y, width, height, text, raw, ...(score === undefined ? {} : { score }) })),
@@ -113,7 +114,8 @@ function readable(doc: ParseDoc, key: string): boolean {
 // One observation per line, so a snapshot diff reads run by run.
 export function formatDocSnapshot(doc: ParseDoc): string {
   const list = (items: readonly unknown[]) => (items.length === 0 ? '[]' : `[\n${items.map((item) => `    ${JSON.stringify(item)}`).join(',\n')}\n  ]`);
-  return `{\n  "mediaType": ${JSON.stringify(doc.mediaType)},\n  "pageCount": ${doc.pageCount},\n  "codes": ${list(doc.codes)},\n  "observations": ${list(doc.observations)}\n}\n`;
+  const scanned = doc.scanned ? `\n  "scanned": true,` : '';
+  return `{\n  "mediaType": ${JSON.stringify(doc.mediaType)},${scanned}\n  "pageCount": ${doc.pageCount},\n  "codes": ${list(doc.codes)},\n  "observations": ${list(doc.observations)}\n}\n`;
 }
 
 export function parseDocSnapshot(json: string): ParseDoc {

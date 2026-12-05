@@ -1,7 +1,8 @@
 import { ReimbursementSummary } from './ReimbursementSummary';
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   Button,
+  IconButton,
   InlineNotification,
   Table,
   TableBody,
@@ -14,7 +15,7 @@ import {
   ToggletipButton,
   ToggletipContent,
 } from '@carbon/react';
-import { ChevronDown, Folder, Information, Launch, Printer } from '@carbon/icons-react';
+import { ChevronDown, Close, Folder, Information, Launch, Printer, WarningAltFilled } from '@carbon/icons-react';
 import {
   CATALOG_MISMATCH_COLUMNS,
   CATALOG_PREPARATION_COPY,
@@ -22,9 +23,13 @@ import {
   CONFIRMATION_TABLE_COLUMNS,
   PREPARATION_PROBLEM_COLUMNS,
   PROJECT_DEADLINE_WARNING_COPY,
-  type Line,
-  type TaskSnapshot,
+  REVIEW_HIGHLIGHT_COPY,
   STAGE_DEFAULT_PAGE,
+  validatePendingAnswer,
+  type Line,
+  type LineReviewField,
+  type LineReviewFieldKey,
+  type TaskSnapshot,
 } from '@baox/contract';
 import { formatDateTime } from '../format';
 import { navigate, taskHash } from '../router';
@@ -34,11 +39,13 @@ import { Card, CardRow } from '../shell/Card';
 import { ActionError } from '../shell/ActionError';
 import { ConfirmDialog } from '../shell/Dialog';
 import { PageHeader } from '../shell/PageHeader';
+import { StatusTag } from '../shell/StatusTag';
 import { SummaryBar, SummaryField } from '../shell/SummaryBar';
 import { useAction } from '../shell/useAction';
 import { useReopenUpload } from '../shell/useReopenUpload';
 import { ERP_RUN_LOGS_OUT, PAGE_COPY, REVIEW_ORDER_NOTE } from './page-copy';
 import { DeadlineWarningList } from './DeadlineWarningList';
+import { DocViewer } from './DocViewer';
 
 // 整单明细确认页：Skill 的唯一一次整单确认（preparation_confirmation），在项目归属、报销信息核对与材料准备之后。
 // 表格形状照内核 preparationConfirmationTable（next.mjs:513-559）：No. 加 13 列，按服务端给出的 lines[] 顺序（内核分类排序）逐行列出，
@@ -88,6 +95,143 @@ const NUMERIC_COLUMNS: ReadonlySet<string> = new Set(['费用金额', '税额', 
 // 长文字列吸收剩余宽度并允许换行（中文只在「编码 / 名称」之间断开）；其余列按内容收紧、不折行。
 // 项目号与费用项目是「编码 / 名称」一对，折成两行难读：它们按内容定宽不折行，窄窗口时整张表横向滚动。
 const WRAP_COLUMNS: ReadonlySet<string> = new Set(['出发点', '目的地', '费用分类']);
+
+// Maps CONFIRMATION_TABLE_COLUMNS index to the line field that can carry a layered review highlight (#486).
+const COLUMN_REVIEW_FIELD: readonly (LineReviewFieldKey | null)[] = [
+  null,
+  null,
+  'date',
+  'endDate',
+  'city',
+  'origin',
+  'destination',
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+];
+
+function lineFieldValue(line: Line, key: LineReviewFieldKey): string {
+  switch (key) {
+    case 'date':
+      return line.date;
+    case 'endDate':
+      return line.endDate ?? line.date;
+    case 'city':
+      return line.city ?? '';
+    case 'origin':
+      return line.origin ?? '';
+    case 'destination':
+      return line.destination ?? '';
+  }
+}
+
+// Side-by-side verification and inline fact_correctable editor for a flagged photo/AI field (#486).
+function ReviewVerifyPanel({
+  snapshot,
+  line,
+  field,
+  canEdit,
+  confirmed,
+  onSelectField,
+  onClose,
+}: {
+  snapshot: TaskSnapshot;
+  line: Line;
+  field: LineReviewField;
+  canEdit: boolean;
+  confirmed: boolean;
+  onSelectField: (next: LineReviewField) => void;
+  onClose: () => void;
+}) {
+  const taskId = snapshot.task.taskId;
+  const material = snapshot.materials.find((candidate) => candidate.materialId === field.materialId);
+  const [draft, setDraft] = useState(() => lineFieldValue(line, field.lineField));
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const editAction = useAction(taskId);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!canEdit) return;
+    const errors = validatePendingAnswer(
+      { kind: 'form', choices: [], fields: [{ key: 'value', label: field.label, placeholder: '', required: true, format: field.format }] },
+      { value: draft },
+    );
+    const firstError = Object.values(errors)[0] ?? null;
+    setValidationError(firstError);
+    if (firstError) return;
+    const outcome = await editAction.run((adapter) =>
+      adapter.answerPendingItem(taskId, `edit.${field.materialId}.${field.fieldKey}`, { value: draft.trim() }, snapshot.step.stepToken),
+    );
+    if (outcome.ok) onClose();
+  };
+
+  return (
+    <section className="app-block app-review-verify" aria-label="原件核对与修改">
+      <div className="app-review-verify-head">
+        <div className="app-review-verify-title">
+          <h2 className="app-section-title">
+            No.{line.no} · {field.label}
+          </h2>
+          <StatusTag tone="warning">{REVIEW_HIGHLIGHT_COPY.badge}</StatusTag>
+        </div>
+        <IconButton kind="ghost" size="sm" label="关闭原件核对" onClick={onClose}>
+          <Close />
+        </IconButton>
+      </div>
+      <div className="app-review-split">
+        <DocViewer material={material} />
+        <div className="app-detail-side">
+          {line.reviewFields.length > 1 ? (
+            <ActionGroup label="本行待核对字段">
+              {line.reviewFields.map((candidate) => (
+                <Button
+                  key={candidate.fieldKey}
+                  kind="secondary"
+                  size="sm"
+                  className={candidate.fieldKey === field.fieldKey ? 'app-toggle is-selected' : 'app-toggle'}
+                  aria-pressed={candidate.fieldKey === field.fieldKey}
+                  onClick={() => onSelectField(candidate)}
+                >
+                  {candidate.label}
+                </Button>
+              ))}
+            </ActionGroup>
+          ) : null}
+          <form className="app-form" onSubmit={(event) => void save(event)} noValidate aria-label={`修改${field.label}`}>
+            <TextInput
+              id={`review-edit-${line.lineId}-${field.fieldKey}`}
+              labelText={field.label}
+              value={draft}
+              disabled={!canEdit || editAction.busy}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setValidationError(null);
+              }}
+              {...(validationError ? { invalid: true, invalidText: <span role="alert">{validationError}</span> } : {})}
+            />
+            <ActionGroup
+              caption={
+                !canEdit
+                  ? '已开始报销填报，无法修改。'
+                  : confirmed
+                    ? REVIEW_HIGHLIGHT_COPY.postConfirmEditNote
+                    : undefined
+              }
+              error={editAction.error}
+            >
+              <Button type="submit" size="md" disabled={!canEdit || editAction.busy}>
+                保存修改
+              </Button>
+            </ActionGroup>
+          </form>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 // 金额列右对齐；表比容器宽时整张表横向滚动，No. 固定在左、总额固定在右。
 const STICKY_END_COLUMN = CONFIRMATION_TABLE_COLUMNS[CONFIRMATION_TABLE_COLUMNS.length - 1];
@@ -169,6 +313,15 @@ export function ReviewPage({ snapshot }: { snapshot: TaskSnapshot }) {
   const confirming = confirmAction.busy;
   const [deadlineConfirmation, setDeadlineConfirmation] = useState(false);
   const [editingCity, setEditingCity] = useState(false);
+  const [selectedReview, setSelectedReview] = useState<{ lineId: string; lineField: LineReviewFieldKey } | null>(null);
+  const highlightedCount = snapshot.lines.reduce((sum, line) => sum + line.reviewFields.length, 0);
+  const canEditHighlight = !erpStarted && snapshot.allowedActions.includes('answer_pending');
+  const activeReview = (() => {
+    if (!selectedReview) return null;
+    const line = snapshot.lines.find((candidate) => candidate.lineId === selectedReview.lineId);
+    const field = line?.reviewFields.find((candidate) => candidate.lineField === selectedReview.lineField);
+    return line && field ? { line, field } : null;
+  })();
   // 「确认」只在服务端此刻接受 confirm_review（snapshot.allowedActions）且材料包就绪时可用；有缺项或核对不匹配时不可用。
   const confirmDisabled = confirming || snapshot.lines.length === 0 || !snapshot.allowedActions.includes('confirm_review') || preparation.status !== 'ready' || catalogMismatch;
   const exclude = (materialId: string) => excludeAction.run((adapter) => adapter.excludeMaterial(taskId, materialId, step.stepToken));
@@ -327,6 +480,18 @@ export function ReviewPage({ snapshot }: { snapshot: TaskSnapshot }) {
         </section>
       ) : null}
 
+      {highlightedCount > 0 ? (
+        <InlineNotification
+          className="app-notice-block"
+          kind="info"
+          role="status"
+          lowContrast
+          hideCloseButton
+          statusIconDescription="提示"
+          title={REVIEW_HIGHLIGHT_COPY.summary(highlightedCount)}
+        />
+      ) : null}
+
       <div className="bleed app-table app-review-table">
         <Table aria-label="整单明细" size="md">
           <TableHead>
@@ -349,10 +514,41 @@ export function ReviewPage({ snapshot }: { snapshot: TaskSnapshot }) {
                   <TableCell className="app-no app-sticky-start">{line.no}</TableCell>
                   {cellsOf(line).map((cell, index) => {
                     const label = CONFIRMATION_TABLE_COLUMNS[index] ?? '';
-                    const same = cell.text !== '' && !NUMERIC_COLUMNS.has(label) && above?.[index]?.text === cell.text;
+                    const reviewKey = COLUMN_REVIEW_FIELD[index] ?? null;
+                    const reviewField = reviewKey ? line.reviewFields.find((candidate) => candidate.lineField === reviewKey) : undefined;
+                    const isSelected = Boolean(reviewField && activeReview?.line.lineId === line.lineId && activeReview.field.lineField === reviewField.lineField);
+                    const same = !reviewField && cell.text !== '' && !NUMERIC_COLUMNS.has(label) && above?.[index]?.text === cell.text;
+                    const cellClass = [
+                      columnClass(label),
+                      same ? 'app-same-above' : '',
+                      reviewField ? 'app-review-flagged' : '',
+                      isSelected ? 'is-selected' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
                     return (
-                      <TableCell key={label} className={same ? `${columnClass(label)} app-same-above` : columnClass(label)}>
-                        <CellText cell={cell} />
+                      <TableCell key={label} className={cellClass} {...(reviewField ? { 'data-review-field': reviewField.lineField } : {})}>
+                        {reviewField ? (
+                          <button
+                            type="button"
+                            className="app-review-cell-btn"
+                            title={REVIEW_HIGHLIGHT_COPY.badge}
+                            aria-label={`${label}：${cell.text}，${REVIEW_HIGHLIGHT_COPY.badge}`}
+                            aria-pressed={isSelected}
+                            onClick={() =>
+                              setSelectedReview((current) =>
+                                current?.lineId === line.lineId && current.lineField === reviewField.lineField
+                                  ? null
+                                  : { lineId: line.lineId, lineField: reviewField.lineField },
+                              )
+                            }
+                          >
+                            <CellText cell={cell} />
+                            <WarningAltFilled className="app-review-flag-icon" size={14} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <CellText cell={cell} />
+                        )}
                       </TableCell>
                     );
                   })}
@@ -366,6 +562,19 @@ export function ReviewPage({ snapshot }: { snapshot: TaskSnapshot }) {
         <Information />
         {REVIEW_ORDER_NOTE}颜色变淡的格子与上一行相同。
       </p>
+
+      {activeReview ? (
+        <ReviewVerifyPanel
+          key={`${activeReview.line.lineId}:${activeReview.field.fieldKey}`}
+          snapshot={snapshot}
+          line={activeReview.line}
+          field={activeReview.field}
+          canEdit={canEditHighlight}
+          confirmed={confirmed}
+          onSelectField={(next) => setSelectedReview({ lineId: activeReview.line.lineId, lineField: next.lineField })}
+          onClose={() => setSelectedReview(null)}
+        />
+      ) : null}
 
       {catalogMismatch ? (
         <section className="app-block" aria-label="报销信息核对">

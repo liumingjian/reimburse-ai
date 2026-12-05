@@ -1,0 +1,17 @@
+{
+  "mediaType": "pdf",
+  "pageCount": 1,
+  "codes": [],
+  "observations": [
+    {"id":"p1.1","page":1,"x":240,"y":780,"width":60,"height":16,"text":"结账单","raw":"结账单"},
+    {"id":"p1.2","page":1,"x":180,"y":756,"width":180,"height":12,"text":"希尔顿欢朋酒店(广州天河店)","raw":"希尔顿欢朋酒店（广州天河店）"},
+    {"id":"p1.3","page":1,"x":40,"y":720,"width":110,"height":11,"text":"Guest:ChenLin","raw":"Guest: Chen Lin"},
+    {"id":"p1.4","page":1,"x":300,"y":720,"width":90,"height":11,"text":"Room:1908","raw":"Room: 1908"},
+    {"id":"p1.5","page":1,"x":40,"y":694,"width":180,"height":11,"text":"Check-in:2026-11-02 15:00","raw":"Check-in: 2026-11-02 15:00"},
+    {"id":"p1.6","page":1,"x":300,"y":694,"width":180,"height":11,"text":"Check-out:2026-11-05 11:30","raw":"Check-out: 2026-11-05 11:30"},
+    {"id":"p1.7","page":1,"x":40,"y":668,"width":90,"height":11,"text":"Nights:3","raw":"Nights: 3"},
+    {"id":"p1.8","page":1,"x":300,"y":668,"width":100,"height":11,"text":"Rate:620.00","raw":"Rate: 620.00"},
+    {"id":"p1.9","page":1,"x":40,"y":630,"width":140,"height":12,"text":"Total:1,860.00","raw":"Total: 1,860.00"},
+    {"id":"p1.10","page":1,"x":40,"y":604,"width":140,"height":12,"text":"实付:1,860.00","raw":"实付：1,860.00"}
+  ]
+}

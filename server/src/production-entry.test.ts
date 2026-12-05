@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 const SERVER = fileURLToPath(new URL('..', import.meta.url));
 const CDP_EXECUTOR = 'src/erp/cdp-executor.ts';
 const TEST_DOUBLES = 'src/erp/testing/';
+const PARSE_TEST_DOUBLES = 'src/parse/testing/';
 
 async function graph(entry: string): Promise<{ modules: string[]; packages: string[] }> {
   const { metafile } = await build({ entryPoints: [entry], absWorkingDir: SERVER, bundle: true, write: false, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent' });
@@ -27,6 +28,7 @@ describe('the production build', () => {
     expect(shipped).toContain('src/erp/remote-executor.ts');
     expect(shipped).not.toContain(CDP_EXECUTOR);
     expect(shipped.filter((module) => module.startsWith(TEST_DOUBLES))).toEqual([]);
+    expect(shipped.filter((module) => module.startsWith(PARSE_TEST_DOUBLES))).toEqual([]);
   });
 
   // The server's own project catalog over the dedicated Chromium is gone from production (#246 review): a job checks

@@ -345,6 +345,22 @@ export const EXCLUDE_MATERIAL_ERRORS = {
   notExcludable: '这份材料不能通过排除来处理，请按缺项说明处理。',
 } as const;
 
+// Per-material 「用 AI 重新识别」 (reparse-material, with stepToken, ADR-0044 / #484).
+export const REPARSE_MATERIAL_ERRORS = {
+  notReady: '当前材料盘点完成后才能重新识别材料。',
+  confirmed: '整单明细已确认，请先重新打开上传后再重新识别。',
+  excluded: '这份材料已排除，恢复后才能重新识别。',
+  originalMissing: '找不到这份材料的原件文件，已保留原有读数。',
+  unconfigured: '当前未开启 AI 识别，已保留原有读数；请对照原件手工补填或修改。',
+  notApplicable: '这份材料不支持 AI 重新识别，已保留原有读数。',
+  failed: 'AI 重新识别暂时不可用，已保留原有读数；请稍后重试或对照原件手工补填。',
+} as const;
+
+export const ReparseMaterialInputSchema = z.object({
+  materialId: IdSchema,
+});
+export type ReparseMaterialInput = z.infer<typeof ReparseMaterialInputSchema>;
+
 // 动作名与 HTTP 路径片段一一对应：POST /api/tasks/:id/actions/<name>
 export const ACTION_NAMES = [
   'start-inventory',
@@ -362,6 +378,7 @@ export const ACTION_NAMES = [
   'submit-project-assignment',
   'exclude-material',
   'restore-material',
+  'reparse-material',
   'set-home-city',
   'start-erp-write',
   'reconcile',

@@ -1,4 +1,4 @@
-import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, fieldAnswer, isAllocationAnswer, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind } from '@baox/contract';
+import { DINING_INVOICE_FIELD, DINING_INVOICE_KEY, type DiningAssignment, DINING_COPY, DINING_ITEM_CODES, MANUAL_FILL_CHOICE, MANUAL_KIND_KEY, MATERIAL_KINDS, manualKindOf, PAYMENT_COPY, PENDING_CHOICE_KEY, PHOTO_RETAKE_COPY, fieldAnswer, isAllocationAnswer, isModelSource, type ExpenseEvent, type FieldCandidate, type Inventory, type Line, type LineReviewField, type LineReviewFieldKey, type Material, type MaterialKind, type PendingAnswer, type PendingField, type PendingItem, type PendingManualKind, type ReviewFieldReason } from '@baox/contract';
 import { erpInvoiceTypeOf, ERP_INVOICE_TYPES, type ResolvedErpInvoiceType } from '@baox/erp-executor/invoice-type';
 import type { ParseOutcome, Recognised } from './parse/dispatch';
 import { planTransport, type PlannedLine } from './allocation';
@@ -6,7 +6,9 @@ import { factsOf, isDerivedSource } from './parse/facts';
 import { pairHotelStays } from './hotel-stay';
 import { deriveDiningEvidence, diningProblem } from './dining-evidence';
 import { KINDS, type EventDraft } from './kind-policy';
-import { CATEGORIES, fieldLabel, slotOf, type Slot } from './parse/slots';
+import { slotCents } from './money-date';
+import { CATEGORIES, fieldLabel, slotOf, type Slot, type SlotFormat } from './parse/slots';
+import { HOTEL_STAY_FINDING_CODES, hotelFolioStayFindings, isVatAmountConserved } from './parse/validators';
 import { chosen, EXCLUDE, givenUpOf, settle, type AnswerCheck, type Answerable, type StoredAnswers } from './pending/answers';
 import { missingReference } from './pending/missing-reference';
 import { editAddress, editedValue, type Editable } from './pending/edits';
@@ -117,6 +119,7 @@ const VALIDATION_TITLES: Readonly<Record<string, string>> = {
   segment_year_undecided: '逐段明细的上车日期定不了年份',
   route_incomplete: '行程路线没有完整读到',
   dates_reversed: '入住和离店日期颠倒',
+  nights_mismatch: '入住晚数与日期对不上',
 };
 const validationTitle = (code: string) => VALIDATION_TITLES[code.split('.')[0] ?? code] ?? '金额核对不通过';
 
@@ -133,6 +136,7 @@ type Worked = {
   resolved: Resolved | null;
   reference: boolean;
   values: Values;
+  sources: ReadonlyMap<string, string>;
   fields: FieldCandidate[];
   notes: string[];
   kindLabel: string;
@@ -287,7 +291,7 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   const id = m.materialId;
   const answers = withLegacyManual(stored, id);
   const name = m.fileName;
-  const w: Worked = { m, items: [], resolved: null, reference: false, values: {}, fields: [], notes: [], kindLabel: INVENTORY_COPY.unrecognised };
+  const w: Worked = { m, items: [], resolved: null, reference: false, values: {}, sources: new Map(), fields: [], notes: [], kindLabel: INVENTORY_COPY.unrecognised };
   const add = (item: PendingItem, check?: AnswerCheck): PendingItem => {
     const settled = settle(item, answers, check);
     answerables.set(item.itemId, check ? { item: settled, check } : { item: settled });
@@ -298,9 +302,18 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   switch (outcome.outcome) {
     case 'unrecognised': {
       const unreadable = outcome.reason === 'unreadable_document';
+      const photoOrScan = m.mediaType === 'image' || outcome.ocrBacked === true;
       w.notes.push(unreadable ? '读不出文件内容' : '没有匹配的版式');
       const proposal = m.mediaType === 'image' && outcome.clues ? proposeFolio(outcome.clues, stays) : null;
-      const why = unreadable ? '这份文件读不出内容。' : proposal ? FOLIO_PROPOSAL_COPY.why(proposal) : '没有任何版式匹配这份材料。';
+      const why = unreadable
+        ? photoOrScan
+          ? `这份图片读不出内容。${PHOTO_RETAKE_COPY.unrecognised}`
+          : '这份文件读不出内容。'
+        : proposal
+          ? FOLIO_PROPOSAL_COPY.why(proposal)
+          : photoOrScan
+            ? PHOTO_RETAKE_COPY.unrecognised
+            : '没有任何版式匹配这份材料。';
       const first = add(
         {
           ...choice(`unrecognised.${id}`, id, `认不出「${name}」`, why, [
@@ -310,6 +323,7 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
             { key: MANUAL_FILL_CHOICE, label: '手工补填' },
           ]),
           manualKinds: MANUAL_FORMS,
+          ...(photoOrScan ? { retakeSuggested: true as const } : {}),
         },
         (answer) => {
           const filled = manualFilled(answer);
@@ -387,6 +401,16 @@ function work(m: ViewMaterial, outcome: ParseOutcome, stored: StoredAnswers, ans
   return w;
 }
 
+const SEGMENT_EDIT_FIELDS: readonly { field: string; format: SlotFormat }[] = [
+  { field: 'date', format: 'date' },
+  { field: 'city', format: 'text' },
+  { field: 'origin', format: 'text' },
+  { field: 'destination', format: 'text' },
+  { field: 'amount', format: 'money' },
+  { field: 'carrier', format: 'text' },
+  { field: 'carType', format: 'text' },
+];
+
 function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, add: (item: PendingItem, check?: AnswerCheck) => PendingItem, editables: Map<string, Editable>) {
   const { m } = w;
   const id = m.materialId;
@@ -396,9 +420,18 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
   const facts = factsOf(resolved);
   const values: Values = facts.values;
   const sourceOf = new Map(Object.entries(facts.sources));
-  // A face fact from a PDF text layer or QR is locked; OCR (photos), manual values and gaps are correctable. A value
-  // a layout derives from other face facts (e.g. 离店日期 from 入住日期 + 天数) is a reading, not printed: correctable.
-  const classOf = (key: string) => (values[key] === undefined || sourceOf.get(key) === 'user' || m.mediaType === 'image' || isDerivedSource(sourceOf.get(key) ?? '') ? 'fact_correctable' : 'fact_locked');
+  // A face fact from a PDF text layer or QR is locked; OCR (photos and scanned PDFs), L2 model fallback (`model:*`,
+  // even on a PDF text layer, ADR-0044), manual values and gaps are correctable. A value a layout derives from other
+  // face facts is a reading, not printed: correctable.
+  const classOf = (key: string) =>
+    values[key] === undefined ||
+    sourceOf.get(key) === 'user' ||
+    m.mediaType === 'image' ||
+    resolved.ocrBacked === true ||
+    isModelSource(sourceOf.get(key) ?? '') ||
+    isDerivedSource(sourceOf.get(key) ?? '')
+      ? 'fact_correctable'
+      : 'fact_locked';
   const withValue = (key: string, value: string) => spec.check?.({ ...values, [key]: value }) ?? null;
 
   // Slot edits: corrections of correctable facts become `user` values before anything is checked or derived.
@@ -412,29 +445,44 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
     }
   }
 
-  // One blocker per material and cause. A per-leg refusal reports itself in its own message — an itinerary with a gap
-  // in the middle refuses every leg after it — but each of those messages would otherwise become its own 待确认项 with
-  // the same title and the same single action (排除), and 待确认项 is what the user is asked to work through. Every
-  // message is still kept as a note.
-  const raised = new Set<string>();
-  for (const finding of resolved.findings) {
-    if (finding.kind === 'advisory') w.notes.push(finding.message);
-    if (finding.kind === 'validation') {
-      w.notes.push(finding.message);
-      const cause = finding.code.split('.')[0] ?? finding.code;
-      if (!raised.has(cause)) {
-        raised.add(cause);
-        add(choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}票面事实不能修改。${REPLACE_HINT}`, [EXCLUDE]));
+  // Ride itinerary per-leg edits (`segments[i].{date,city,origin,destination,amount,carrier,carType}`).
+  if (resolved.kind === 'ride_itinerary') {
+    for (let i = 0; Object.keys(values).some((k) => k.startsWith(`segments[${i}].`)); i += 1) {
+      for (const { field, format } of SEGMENT_EDIT_FIELDS) {
+        const key = `segments[${i}].${field}`;
+        const editable: Editable = {
+          address: editAddress(id, key),
+          materialId: id,
+          field: key,
+          label: fieldLabel(resolved.kind, key),
+          editClass: classOf(key),
+          format,
+          allowed: null,
+          check: (value) => withValue(key, value),
+        };
+        editables.set(editable.address, editable);
+        const edited = editedValue(editable, answers.get(editable.address));
+        if (edited !== null) {
+          values[key] = edited;
+          sourceOf.set(key, 'user');
+        }
       }
     }
   }
 
-  // Gaps of a recognised material use the manual-fill form with just the missing slots.
+  // Gaps of a recognised material use the manual-fill form with just the missing slots. Settled before dynamic
+  // post-edit checks so newly filled values participate immediately in stay-date / conservation validation.
+  const photoOrScan = m.mediaType === 'image' || resolved.ocrBacked === true;
   const missing = resolved.missing.filter((key) => values[key] === undefined);
   if (missing.length > 0) {
     const slots = missing.map((key) => slotOf(resolved.kind, key) ?? { key, label: key, required: true, format: 'text' as const });
+    const missingWhy = photoOrScan ? PHOTO_RETAKE_COPY.missingRequired : '版式认出了这份材料，但有必填字段没读到，请对照原件补填。';
+    const missingItem: PendingItem = {
+      ...form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, missingWhy, slots.map((slot) => ({ ...pendingField(slot), required: true }))),
+      ...(photoOrScan ? { retakeSuggested: true as const } : {}),
+    };
     const filled = add(
-      form(`missing_required.${id}`, id, `「${m.fileName}」缺少字段`, '版式认出了这份材料，但有必填字段没读到，请对照原件补填。', slots.map((slot) => ({ ...pendingField(slot), required: true }))),
+      missingItem,
       (answer) => spec.check?.({ ...values, ...nonEmpty(fieldAnswer(answer)) }) ?? null,
     );
     if (filled.status === 'resolved') {
@@ -448,7 +496,69 @@ function recognisedItems(w: Worked, resolved: Resolved, answers: StoredAnswers, 
     }
   }
 
+  // One blocker per material and cause. A per-leg refusal reports itself in its own message — an itinerary with a gap
+  // in the middle refuses every leg after it — but each of those messages would otherwise become its own 待确认项 with
+  // the same title and the same single action (排除), and 待确认项 is what the user is asked to work through. Every
+  // message is still kept as a note.
+  // For `hotel_folio`, stay checks (`dates_reversed`, `nights_mismatch`, `same_day_stay`) are always re-evaluated
+  // dynamically against the post-edit resolved values so editing dates into conflict with parsed `nights` immediately
+  // raises blocking `nights_mismatch` without deadlocking single-field fixes.
+  const correctableSource =
+    resolved.tier === 'l2' ||
+    photoOrScan ||
+    resolved.candidates.some((c) => isModelSource(c.source));
+  const findingResolvedByEdit = (code: string): boolean => {
+    if (code === 'total_not_conserved') {
+      return (
+        (sourceOf.get('netAmount') === 'user' || sourceOf.get('taxAmount') === 'user' || sourceOf.get('totalAmount') === 'user') &&
+        isVatAmountConserved(values)
+      );
+    }
+    if (code === 'invalid_date') {
+      const dateKey = resolved.kind === 'vat_invoice' ? 'issueDate' : 'travelDate';
+      return sourceOf.get(dateKey) === 'user' && Boolean(values[dateKey]);
+    }
+    if (code === 'invalid_invoice_code') {
+      return sourceOf.get('invoiceCode') === 'user' && Boolean(values['invoiceCode']) && (spec.check?.(values) ?? null) === null;
+    }
+    if (code === 'invalid_invoice_number') {
+      return sourceOf.get('invoiceNumber') === 'user' && Boolean(values['invoiceNumber']) && (spec.check?.(values) ?? null) === null;
+    }
+    if (code === 'invalid_amount') {
+      return sourceOf.get('totalAmount') === 'user' && (slotCents(values['totalAmount']) ?? 0) > 0;
+    }
+    return false;
+  };
+  const stayFieldEdited =
+    resolved.kind === 'hotel_folio' &&
+    (sourceOf.get('checkIn') === 'user' || sourceOf.get('checkOut') === 'user' || sourceOf.get('nights') === 'user');
+  const effectiveFindings = stayFieldEdited
+    ? [...resolved.findings.filter((f) => !HOTEL_STAY_FINDING_CODES.has(f.code)), ...hotelFolioStayFindings(values)]
+    : resolved.findings;
+  const raised = new Set<string>();
+  for (const finding of effectiveFindings) {
+    if (finding.kind === 'advisory') w.notes.push(finding.message);
+    if (finding.kind === 'validation') {
+      if (findingResolvedByEdit(finding.code)) continue;
+      w.notes.push(finding.message);
+      const cause = finding.code.split('.')[0] ?? finding.code;
+      if (!raised.has(cause)) {
+        raised.add(cause);
+        const guidance = photoOrScan
+          ? PHOTO_RETAKE_COPY.validationFailure
+          : correctableSource
+            ? `请对照原件纠正或排除这份材料。${REPLACE_HINT}`
+            : `票面事实不能修改。${REPLACE_HINT}`;
+        add({
+          ...choice(`validation_failure.${id}.${cause}`, id, `「${m.fileName}」${validationTitle(cause)}`, `${finding.message}${guidance}`, [EXCLUDE]),
+          ...(photoOrScan ? { retakeSuggested: true as const } : {}),
+        });
+      }
+    }
+  }
+
   w.values = values;
+  w.sources = sourceOf;
   // Every source's candidates stay visible (text layer and QR side by side); a `user` value replaces the candidates of
   // its key, since it is what counts now.
   const label = (key: string) => fieldLabel(resolved.kind, key);
@@ -816,6 +926,30 @@ export function inventoryView(
     }];
   });
 
+  const workedById = new Map(includedWorked.map((w) => [w.m.materialId, w]));
+  const reviewReasonOf = (w: Worked | undefined, fieldKey: string): ReviewFieldReason | null => {
+    if (!w?.resolved) return null;
+    const source = w.sources.get(fieldKey);
+    if (!source || source === 'user') return null;
+    if (isModelSource(source)) return 'ai_fallback';
+    if (w.m.mediaType === 'image' || w.resolved.ocrBacked === true) return 'photo_ocr';
+    return null;
+  };
+  const pushReviewField = (
+    target: LineReviewField[],
+    lineField: LineReviewFieldKey,
+    source: Worked | undefined,
+    fieldKey: string,
+    label: string,
+    format: LineReviewField['format'],
+  ) => {
+    if (!source) return;
+    const reason = reviewReasonOf(source, fieldKey);
+    if (!reason) return;
+    if (editables.get(editAddress(source.m.materialId, fieldKey))?.editClass !== 'fact_correctable') return;
+    target.push({ lineField, materialId: source.m.materialId, fieldKey, label, format, reason });
+  };
+
   const events: ExpenseEvent[] = [];
   const lines: Line[] = [];
   ordered.forEach(({ material, draft: own, leg, referenceMaterialIds: legReferences, evidenceNote: legNote }, index) => {
@@ -832,6 +966,25 @@ export function inventoryView(
     const receiptId = receiptByInvoice.get(material.materialId);
     const referenceMaterialIds = stay ? [stay.folioId] : receiptId ? [receiptId] : legReferences;
     const trip = { city: draft.city ?? null, origin: draft.origin ?? null, destination: draft.destination ?? null };
+    const reviewFields: LineReviewField[] = [];
+    const voucherWorked = workedById.get(material.materialId);
+    const itineraryWorked = legReferences.map((id) => workedById.get(id)).find((w) => w?.resolved?.kind === 'ride_itinerary');
+    if (stay) {
+      const folioWorked = workedById.get(stay.folioId);
+      pushReviewField(reviewFields, 'date', folioWorked, 'checkIn', fieldLabel('hotel_folio', 'checkIn'), 'date');
+      pushReviewField(reviewFields, 'endDate', folioWorked, 'checkOut', fieldLabel('hotel_folio', 'checkOut'), 'date');
+    } else if (itineraryWorked) {
+      const segIndex = leg === null ? 0 : leg - 1;
+      pushReviewField(reviewFields, 'date', itineraryWorked, `segments[${segIndex}].date`, fieldLabel('ride_itinerary', `segments[${segIndex}].date`), 'date');
+      if (trip.city) pushReviewField(reviewFields, 'city', itineraryWorked, `segments[${segIndex}].city`, fieldLabel('ride_itinerary', `segments[${segIndex}].city`), 'text');
+      if (trip.origin) pushReviewField(reviewFields, 'origin', itineraryWorked, `segments[${segIndex}].origin`, fieldLabel('ride_itinerary', `segments[${segIndex}].origin`), 'text');
+      if (trip.destination) pushReviewField(reviewFields, 'destination', itineraryWorked, `segments[${segIndex}].destination`, fieldLabel('ride_itinerary', `segments[${segIndex}].destination`), 'text');
+    } else if (voucherWorked?.resolved?.kind === 'taxi_receipt') {
+      pushReviewField(reviewFields, 'date', voucherWorked, 'travelDate', fieldLabel('taxi_receipt', 'travelDate'), 'date');
+      if (trip.city) pushReviewField(reviewFields, 'city', voucherWorked, 'city', fieldLabel('taxi_receipt', 'city'), 'text');
+    } else if (!actualDate && voucherWorked?.resolved?.kind === 'vat_invoice') {
+      pushReviewField(reviewFields, 'date', voucherWorked, 'issueDate', fieldLabel('vat_invoice', 'issueDate'), 'date');
+    }
     events.push({ eventId, no: index + 1, voucherMaterialId: material.materialId, referenceMaterialIds, category: draft.category, summary: draft.summary, evidenceNote: detail && !receiptId ? (actualDate ? `无餐饮小票；实际用餐日期由员工填写：${actualDate}` : '员工确认没有餐饮小票，按发票金额与开票日期报销') : dates && !stay ? `无结账单；实际住宿日期由员工填写：${dates.checkIn} 至 ${dates.checkOut}` : stay?.note ?? legNote, date: draft.date, endDate: draft.endDate, ...trip, grossAmount: draft.grossAmount });
     lines.push({
       lineId: `line.${key}`,
@@ -856,6 +1009,7 @@ export function inventoryView(
       grossAmount: draft.grossAmount,
       netAmount: draft.netAmount,
       taxAmount: draft.taxAmount,
+      reviewFields,
     });
   });
 

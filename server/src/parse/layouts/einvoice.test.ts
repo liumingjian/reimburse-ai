@@ -204,6 +204,61 @@ describe('vat_invoice/einvoice', () => {
     const outcome = dispatch(altered, LAYOUTS);
     expect(outcome).toMatchObject({ outcome: 'recognised', findings: expect.arrayContaining([expect.objectContaining({ kind: 'validation', code: 'total_not_conserved' })]) });
   });
+
+  // QA regression: parent-class `*生产生活服务*住宿服务` beside spec/unit cells (`间`, `天`), `*生产生活服务*餐费`
+  // beside unit cell (`项`), and wrapped `*生产生活服务*预订住宿` + `费` must recognise from the parsed table cell
+  // rather than the raw joined row (where adjacent columns glue onto the description and wrapped tails are absent).
+  it('recognises parent-class 住宿服务, 餐费 beside unit/spec cells, and wrapped 预订住宿费', () => {
+    const makeParentInvoice = (itemRuns: readonly (readonly [string, number, number, number])[]) =>
+      boxDoc([
+        ['电子发票(普通发票)', 200, 760, 120],
+        ['发票号码:26532000000012345678', 420, 760, 150],
+        ['开票日期:2026年11月24日', 420, 744, 120],
+        ['名称:测试采购方有限公司', 40, 720, 120],
+        ['名称:测试酒店餐饮有限公司', 320, 720, 120],
+        ['项目名称', 60, 690, 36], ['规格型号', 120, 690, 36], ['单位', 198, 690, 18], ['数量', 280, 690, 18], ['单价', 330, 690, 18], ['金额', 400, 690, 18], ['税率/征收率', 450, 690, 49], ['税额', 555, 690, 18],
+        ...itemRuns,
+        ['合', 60, 640, 9], ['计', 105, 640, 9], ['¥100.00', 395, 640, 36], ['¥6.00', 550, 640, 27],
+        ['价税合计(大写)', 40, 620, 72], ['(小写)', 400, 620, 36], ['¥106.00', 440, 620, 36],
+      ]);
+
+    const hotelService = makeParentInvoice([
+      ['*生产生活服务*住宿服务', 13, 675, 99], ['间', 120, 675, 9], ['天', 198, 675, 9], ['1', 286, 675, 6], ['100.00', 330, 675, 27], ['100.00', 400, 675, 27], ['6%', 467, 675, 14], ['6.00', 555, 675, 18],
+    ]);
+    const hotelOut = dispatch(hotelService, LAYOUTS);
+    if (hotelOut.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(hotelOut)}`);
+    expect(hotelOut).toMatchObject({ kind: 'vat_invoice', layout: 'einvoice', missing: [] });
+    const hotelVals = Object.fromEntries(hotelOut.candidates.map((c) => [c.key, c.value]));
+    expect(hotelVals['itemName']).toBe('*生产生活服务*住宿服务');
+    expect(KINDS.vat_invoice.categoryLabel(hotelVals)).toBe('住宿');
+
+    const wrappedBooking = makeParentInvoice([
+      ['*生产生活服务*预订住宿', 13, 675, 99], ['次', 198, 675, 9], ['1', 286, 675, 6], ['100.00', 330, 675, 27], ['100.00', 400, 675, 27], ['6%', 467, 675, 14], ['6.00', 555, 675, 18],
+      ['费', 13, 663, 9],
+    ]);
+    const bookingOut = dispatch(wrappedBooking, LAYOUTS);
+    if (bookingOut.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(bookingOut)}`);
+    expect(bookingOut).toMatchObject({ kind: 'vat_invoice', layout: 'einvoice', missing: [] });
+    const bookingVals = Object.fromEntries(bookingOut.candidates.map((c) => [c.key, c.value]));
+    expect(bookingVals['itemName']).toBe('*生产生活服务*预订住宿费');
+    expect(KINDS.vat_invoice.categoryLabel(bookingVals)).toBe('住宿');
+
+    const diningWithUnit = makeParentInvoice([
+      ['*生产生活服务*餐费', 13, 675, 81], ['项', 198, 675, 9], ['1', 286, 675, 6], ['100.00', 330, 675, 27], ['100.00', 400, 675, 27], ['6%', 467, 675, 14], ['6.00', 555, 675, 18],
+    ]);
+    const diningOut = dispatch(diningWithUnit, LAYOUTS);
+    if (diningOut.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(diningOut)}`);
+    expect(diningOut).toMatchObject({ kind: 'vat_invoice', layout: 'einvoice', missing: [] });
+    const diningVals = Object.fromEntries(diningOut.candidates.map((c) => [c.key, c.value]));
+    expect(diningVals['itemName']).toBe('*生产生活服务*餐费');
+    expect(KINDS.vat_invoice.categoryLabel(diningVals)).toBe('招待费');
+
+    // Out-of-scope parent-class items remain unrecognised even when beside a unit cell.
+    const nonDining = makeParentInvoice([
+      ['*生产生活服务*餐饮服务设备', 13, 675, 108], ['台', 198, 675, 9], ['1', 286, 675, 6], ['100.00', 330, 675, 27], ['100.00', 400, 675, 27], ['6%', 467, 675, 14], ['6.00', 555, 675, 18],
+    ]);
+    expect(einvoice.recognise(nonDining)).toBe(false);
+  });
 });
 
 // A one-column text document, one line per visual row, top to bottom. A line given as several strings is drawn as

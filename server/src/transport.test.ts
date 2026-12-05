@@ -418,3 +418,217 @@ it('late itineraries require an explicit decision before replacing manual trips'
   expect(adopted.lines).toHaveLength(3);
   expect(adopted.lines[0]!.date).toBe('2026-08-10');
 });
+
+describe('ride-hailing invoice + image 行程单 (#480)', () => {
+  async function bootImageItinerary(caseName: string, fileName: string, amounts: { netAmount: string; taxAmount: string; totalAmount: string }) {
+    const invoice: Upload = { ...sample('m03'), name: `${caseName}-发票.pdf`, bytes: Buffer.concat([sample('m03').bytes, Buffer.from(`\n% ${caseName}-invoice`)]) };
+    const itinerary: Upload = { name: fileName, bytes: Buffer.concat([sample('r210').bytes, Buffer.from(`\n% ${caseName}-image`)]), type: 'image/jpeg' };
+    const m03 = Object.entries(loadParsePresets()).find(([name]) => name.startsWith('m03'))?.[1].outcome;
+    if (m03?.outcome !== 'recognised') throw new Error('missing recognised preset for m03');
+    const set: Readonly<Record<string, string>> = amounts;
+    const invoiceOutcome: ParseOutcome = { ...m03, candidates: m03.candidates.map((c) => (set[c.key] ? { ...c, value: set[c.key] ?? c.value } : c)) };
+    const itineraryOutcome = await parseMaterial(
+      { materialId: caseName, fileName, mime: 'image/jpeg', bytes: new Uint8Array() },
+      snapshotReaders(caseDoc(caseName)),
+    );
+    await rebooted({ parser: presetParser({ [sha256(invoice.bytes)]: invoiceOutcome, [sha256(itinerary.bytes)]: itineraryOutcome }) });
+    return { invoice, itinerary };
+  }
+
+  it('pairs a Baidu itinerary screenshot with its ride invoice into a conserved expense line', async () => {
+    const { invoice, itinerary } = await bootImageItinerary('baidu-itinerary-image', '百度行程单截图.jpg', { netAmount: '36.19', taxAmount: '1.09', totalAmount: '37.28' });
+    const { reached: snapshot } = await scenario(server, signedIn).at('project', { materials: [invoice, itinerary] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const ref = byFileName(snapshot, itinerary.name);
+    expect(ref).toMatchObject({ kind: 'ride_itinerary', layout: 'baidu', kindLabel: '百度地图行程单', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.pendingItems).toEqual([]);
+    expect(snapshot.lines.map((l) => [l.date, l.city, l.grossAmount, l.category.code])).toEqual([
+      ['2026-06-18', '广州', '37.28', 'remote_city_transport'],
+    ]);
+  });
+
+  it('pairs a Ruqi itinerary screenshot with its ride invoice and allocates legs to the cent', async () => {
+    const { invoice, itinerary } = await bootImageItinerary('ruqi-itinerary-image', '如祺行程单截图.jpg', { netAmount: '56.70', taxAmount: '1.70', totalAmount: '58.40' });
+    const { reached: snapshot } = await scenario(server, signedIn).at('project', { materials: [invoice, itinerary] });
+    const voucher = byFileName(snapshot, invoice.name);
+    const ref = byFileName(snapshot, itinerary.name);
+    expect(ref).toMatchObject({ kind: 'ride_itinerary', layout: 'ruqi', kindLabel: '如祺出行行程单', role: 'reference', status: 'ok', linkedMaterialIds: [voucher.materialId] });
+    expect(snapshot.pendingItems).toEqual([]);
+    expect(snapshot.lines.map((l) => [l.date, l.city, l.grossAmount, l.category.code])).toEqual([
+      ['2026-06-04', '广州市', '35.12', 'remote_city_transport'],
+      ['2026-06-18', '佛山市', '23.28', 'remote_city_transport'],
+    ]);
+  });
+});
+
+describe('ride-hailing invoice + generic 行程单 (#479)', () => {
+  async function bootGeneric(caseName: string, amounts: { netAmount: string; taxAmount: string; totalAmount: string }): Promise<{ invoice: Upload; itinerary: Upload }> {
+    const invoice: Upload = { ...sample('m05'), name: '网约车_发票.pdf', bytes: Buffer.concat([sample('m05').bytes, Buffer.from(`\n% generic-invoice ${caseName} ${amounts.totalAmount}`)]) };
+    const itinerary: Upload = { ...sample('m06'), name: '网约车_行程单.pdf', bytes: Buffer.concat([sample('m06').bytes, Buffer.from(`\n% generic-itinerary ${caseName} ${amounts.totalAmount}`)]) };
+    const m05 = Object.entries(loadParsePresets()).find(([name]) => name.startsWith('m05'))?.[1].outcome;
+    if (m05?.outcome !== 'recognised') throw new Error('missing recognised preset for m05');
+    const set: Readonly<Record<string, string>> = amounts;
+    const invoiceOutcome: ParseOutcome = { ...m05, candidates: m05.candidates.map((c) => (set[c.key] ? { ...c, value: set[c.key] ?? c.value } : c)) };
+    const itineraryOutcome = await parseMaterial({ materialId: 'generic-itinerary', fileName: itinerary.name, mime: 'application/pdf', bytes: new Uint8Array() }, snapshotReaders(caseDoc(caseName)));
+    await rebooted({ parser: presetParser({ [sha256(invoice.bytes)]: invoiceOutcome, [sha256(itinerary.bytes)]: itineraryOutcome }) });
+    return { invoice, itinerary };
+  }
+
+  it('pairs the Caocao own-face itinerary (m06) with m05 and flows through confirmation, print, and ERP planning', async () => {
+    let approval: ReadbackVerdict | undefined;
+    const erp: Script = async (plan, channel) => {
+      await channel.emit({
+        type: 'attempt_started', attemptId: 'generic-m06-import', action: 'import',
+        preconditions: { targetId: 'erp-page-1', url: plan.erpOrigin, formInstanceId: 'form-1', formMode: 'new', billNo: null, receiptRowCount: 0, detailRowCount: 0 },
+        expectedPostconditions: {}, compatibility: plan.compatibility, erpAccount: TEST_ERP_ACCOUNT,
+      });
+      const values = { 收票单: 'SPD002', 发票号码: '26312000000099830115', 不含税金额: '37.28', 税额: '1.12', 价税合计: '38.40' };
+      approval = await channel.emit({
+        type: 'readback', stage: 'after_import', readings: {
+          formMode: { readable: true, value: 'new' }, billNo: { readable: true, value: null },
+          receiptsGrid: { ok: true, columns: Object.keys(values).map((label) => ({ label })), rows: [{ kind: 'data', values }] },
+          detailGrid: { ok: false, reason: 'Not filled yet' },
+        },
+      });
+      const result = { type: 'result', status: 'unknown', code: 'fixture_stop', message: 'Stopped after checking ERP detail plan.', billNo: null, capture: null } as const;
+      await channel.emit(result);
+      return result;
+    };
+
+    await rebooted({ parser: inlineExecutor() });
+    const scene = await scenario(server, signedIn).at('actions', { materials: ['m05', 'm06'], erp });
+    const invoice = byFileName(scene.reached, sample('m05').name);
+    const itinerary = byFileName(scene.reached, sample('m06').name);
+    expect(itinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', kindLabel: '网约车行程单', role: 'reference', status: 'ok', linkedMaterialIds: [invoice.materialId] });
+    expect(invoice).toMatchObject({ role: 'primary_voucher', status: 'ok', linkedMaterialIds: [itinerary.materialId] });
+    expect(scene.reached.events).toEqual([
+      expect.objectContaining({
+        voucherMaterialId: invoice.materialId,
+        date: '2026-08-11',
+        grossAmount: '38.40',
+        category: { code: 'remote_city_transport', label: '外地市内交通' },
+        evidenceNote: '打车发票与行程单配对：1 段行程 38.40 与发票一致',
+      }),
+    ]);
+    expect(scene.reached.lines).toEqual([
+      expect.objectContaining({
+        no: 1,
+        date: '2026-08-11',
+        city: '上海市',
+        origin: '浦东机场',
+        destination: '张江',
+        route: '浦东机场 → 张江',
+        grossAmount: '38.40',
+        netAmount: '37.28',
+        taxAmount: '1.12',
+        category: { code: 'remote_city_transport', label: '外地市内交通' },
+        referenceMaterialIds: [itinerary.materialId],
+      }),
+    ]);
+
+    const printed = await scene.accept('generate-print-sheet', {});
+    expect(printed.printSheet.status).toBe('generated');
+    expect(printed.printSheet.pages).toEqual([
+      expect.objectContaining({
+        nos: 'No.1',
+        header: 'No.1 · 08-11 · 外地市内交通 · 38.40',
+        top: expect.objectContaining({ fileName: sample('m05').name }),
+        bottom: expect.objectContaining({ fileName: sample('m06').name }),
+      }),
+    ]);
+
+    expect((await scene.run('start-erp-write')).stage).toBe('reconcile');
+    expect(server.erp!.runs()[0]?.plan.invoices).toEqual([expect.objectContaining({ fileName: sample('m05').name })]);
+    expect(approval).toMatchObject({
+      ok: true,
+      preview: {
+        lines: [{ date: '2026-08-11', origin: '浦东机场', destination: '张江', totalAmount: '38.40', expenseItemCode: 'FY010002' }],
+      },
+    });
+  });
+
+  it('splits a multi-page, multi-city generic itinerary into local and remote lines across print and ERP planning', async () => {
+    let approval: ReadbackVerdict | undefined;
+    const erp: Script = async (plan, channel) => {
+      await channel.emit({
+        type: 'attempt_started', attemptId: 'generic-multipage-import', action: 'import',
+        preconditions: { targetId: 'erp-page-1', url: plan.erpOrigin, formInstanceId: 'form-1', formMode: 'new', billNo: null, receiptRowCount: 0, detailRowCount: 0 },
+        expectedPostconditions: {}, compatibility: plan.compatibility, erpAccount: TEST_ERP_ACCOUNT,
+      });
+      const values = { 收票单: 'SPD003', 发票号码: '26312000000099830115', 不含税金额: '92.82', 税额: '2.78', 价税合计: '95.60' };
+      approval = await channel.emit({
+        type: 'readback', stage: 'after_import', readings: {
+          formMode: { readable: true, value: 'new' }, billNo: { readable: true, value: null },
+          receiptsGrid: { ok: true, columns: Object.keys(values).map((label) => ({ label })), rows: [{ kind: 'data', values }] },
+          detailGrid: { ok: false, reason: 'Not filled yet' },
+        },
+      });
+      const result = { type: 'result', status: 'unknown', code: 'fixture_stop', message: 'Stopped after checking ERP detail plan.', billNo: null, capture: null } as const;
+      await channel.emit(result);
+      return result;
+    };
+
+    const uploads = await bootGeneric('generic-itinerary-two-page-wrapped', { netAmount: '92.82', taxAmount: '2.78', totalAmount: '95.60' });
+    const scene = await scenario(server, signedIn).at('actions', { materials: [uploads.invoice, uploads.itinerary], homeCity: '杭州', erp });
+    const invoice = byFileName(scene.reached, uploads.invoice.name);
+    const itinerary = byFileName(scene.reached, uploads.itinerary.name);
+
+    expect(itinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', role: 'reference', status: 'ok', linkedMaterialIds: [invoice.materialId] });
+    expect(scene.reached.events.map((e) => [e.summary, e.grossAmount, e.category.code])).toEqual([
+      ['T3出行 · 甲甲甲东广场网约车上客点 → 乙乙文化广场南门入口', '28.10', 'local_city_transport'],
+      ['阳光出行 · 乙乙文化广场 → 丙丙科技园区', '35.50', 'local_city_transport'],
+      ['T3出行 · 丙丙科技园区 → 丁丁国际机场T2航站楼出发层', '32.00', 'remote_city_transport'],
+    ]);
+    expect(scene.reached.lines.map((l) => [l.no, l.date, l.city, l.grossAmount, l.category.code])).toEqual([
+      [1, '2026-09-21', '杭州市', '28.10', 'local_city_transport'],
+      [2, '2026-09-22', '杭州市', '35.50', 'local_city_transport'],
+      [3, '2026-09-23', '上海市', '32.00', 'remote_city_transport'],
+    ]);
+
+    const printed = await scene.accept('generate-print-sheet', {});
+    expect(printed.printSheet.pages).toEqual([
+      expect.objectContaining({
+        nos: 'No.1-3',
+        categoryLabel: '本地市内交通 / 外地市内交通',
+        top: expect.objectContaining({ fileName: uploads.invoice.name }),
+        bottom: expect.objectContaining({ fileName: uploads.itinerary.name }),
+      }),
+    ]);
+
+    expect((await scene.run('start-erp-write')).stage).toBe('reconcile');
+    expect(server.erp!.runs()[0]?.plan.invoices).toEqual([expect.objectContaining({ fileName: uploads.invoice.name })]);
+    expect(approval).toMatchObject({
+      ok: true,
+      preview: {
+        lines: [
+          { date: '2026-09-21', origin: '甲甲甲东广场网约车上客点', destination: '乙乙文化广场南门入口', totalAmount: '28.10', expenseItemCode: 'FY008001' },
+          { date: '2026-09-22', origin: '乙乙文化广场', destination: '丙丙科技园区', totalAmount: '35.50', expenseItemCode: 'FY008001' },
+          { date: '2026-09-23', origin: '丙丙科技园区', destination: '丁丁国际机场T2航站楼出发层', totalAmount: '32.00', expenseItemCode: 'FY010002' },
+        ],
+      },
+    });
+  });
+
+  it('blocks on category_city_missing when a generic itinerary leg has no city evidence', async () => {
+    const uploads = await bootGeneric('generic-itinerary-no-city-mixed', { netAmount: '60.19', taxAmount: '1.81', totalAmount: '62.00' });
+    const { reached: snapshot } = await scenario(server, signedIn).at('pending', { materials: [uploads.invoice, uploads.itinerary] });
+    const invoice = byFileName(snapshot, uploads.invoice.name);
+    const itinerary = byFileName(snapshot, uploads.itinerary.name);
+    expect(itinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', status: 'ok', linkedMaterialIds: [invoice.materialId] });
+    expect(invoice).toMatchObject({ status: 'pending', pendingItemIds: [`category_city_missing.${invoice.materialId}`] });
+    expect(snapshot.lines).toEqual([]);
+  });
+
+  it('does not pair a generic itinerary refused for a total mismatch or sequence gap', async () => {
+    const mismatch = await bootGeneric('generic-itinerary-total-mismatch', { netAmount: '73.31', taxAmount: '2.20', totalAmount: '75.51' });
+    const { reached: snap1 } = await scenario(server, signedIn).at('pending', { materials: [mismatch.invoice, mismatch.itinerary] });
+    expect(byFileName(snap1, mismatch.itinerary.name)).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', status: 'pending', linkedMaterialIds: [] });
+    expect(byFileName(snap1, mismatch.invoice.name)).toMatchObject({ linkedMaterialIds: [], pendingItemIds: [`ride_itinerary_missing.${byFileName(snap1, mismatch.invoice.name).materialId}`] });
+    expect(snap1.lines).toEqual([]);
+
+    const seqGap = await bootGeneric('generic-itinerary-sequence-gap', { netAmount: '73.30', taxAmount: '2.20', totalAmount: '75.50' });
+    const { reached: snap2 } = await scenario(server, signedIn).at('pending', { materials: [seqGap.invoice, seqGap.itinerary] });
+    expect(byFileName(snap2, seqGap.itinerary.name)).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', status: 'pending', linkedMaterialIds: [] });
+    expect(snap2.lines).toEqual([]);
+  });
+});
