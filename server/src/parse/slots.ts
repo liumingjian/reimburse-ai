@@ -122,12 +122,18 @@ export const itemParts = (itemName: string | undefined) => /^\*([^*]+)\*(.*)$/.e
 // service, the way 生产生活服务 has to name 住宿费.
 const PASSENGER_TRANSPORT = /^(客运|网约车|出租车|打车|专车|快车|乘车)/;
 
+// Parent-class `生产生活服务` covers many unrelated services (保洁、会议、设备维修), so only explicit accommodation
+// and dining descriptions map to v1 categories. A trailing bracket/digit/currency boundary blocks compound product
+// names such as `餐饮服务设备` or `住宿服务设备` while allowing parenthetical notes (and unsplit fallback rows).
+const PARENT_ACCOMMODATION = /^(?:(?:预订|代订)?住宿费|(?:预订|代订)?住宿服务(?=$|[（(0-9¥￥]))/;
+const PARENT_HOSPITALITY = /^(?:餐饮服务|餐饮费|餐费)(?=$|[（(0-9¥￥])/;
+
 // The v1 item rows, as they are actually printed. A face names either the fine 税收分类 (`*住宿服务*`, `*运输服务*`) or
-// its parent class (`*交通运输服务*` on ride-hailing invoices, `*生产生活服务*` on hotel ones), so both spellings map
-// here — a parent class only together with a description that names the v1 service, because the parent covers more
-// than v1 does. The categories themselves are unchanged: this adds no 费用类别 (expense category) and no 材料种类
-// (material kind) to ADR-0017's v1 matrix. `vat_invoice/einvoice` gates recognition on the same map, so what the
-// layout accepts and what a line is categorised as can never drift apart.
+// its parent class (`*交通运输服务*` on ride-hailing invoices, `*生产生活服务*` on hotel and dining ones), so both
+// spellings map here — a parent class only together with a description that names the v1 service, because the parent
+// covers more than v1 does. The categories themselves are unchanged: this adds no 费用类别 (expense category) and no
+// 材料种类 (material kind) to ADR-0017's v1 matrix. `vat_invoice/einvoice` gates recognition on the same map, so what
+// the layout accepts and what a line is categorised as can never drift apart.
 export function vatItemCategory(itemName: string | undefined): ExpenseCategory | null {
   const parts = itemParts(itemName);
   const taxClass = parts?.[1];
@@ -135,8 +141,8 @@ export function vatItemCategory(itemName: string | undefined): ExpenseCategory |
   if (taxClass === '住宿服务') return CATEGORIES.accommodation;
   if (taxClass === '餐饮服务') return CATEGORIES.hospitality;
   if (taxClass === '生产生活服务') {
-    if (description.startsWith('住宿费')) return CATEGORIES.accommodation;
-    return /^餐饮服务(?=$|[0-9¥￥])/.test(description) ? CATEGORIES.hospitality : null;
+    if (PARENT_ACCOMMODATION.test(description)) return CATEGORIES.accommodation;
+    return PARENT_HOSPITALITY.test(description) ? CATEGORIES.hospitality : null;
   }
   if (taxClass === '运输服务') return CATEGORIES.city_transport;
   if (taxClass === '交通运输服务') return PASSENGER_TRANSPORT.test(description) ? CATEGORIES.city_transport : null;

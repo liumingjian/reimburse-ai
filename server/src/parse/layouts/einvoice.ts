@@ -290,8 +290,13 @@ export const einvoice: Layout = {
 
   recognise(doc) {
     const lines = joinedRows(doc, 1, ROW_TOLERANCE);
+    if (!matchSpan(lines, TITLE) || !matchSpan(lines, NUMBER)) return false;
+    // Read item names from the parsed goods table when present so adjacent columns (规格型号/单位) do not glue onto
+    // the description and wrapped second lines (`*生产生活服务*预订住宿` + `费`) join before classification.
+    const { items } = table(doc);
+    const names = items.length > 0 ? items.map((row) => row.name) : itemNames(lines);
     // One supported row is enough: real ride-hailing invoices bundle unrelated fee rows beside it.
-    return Boolean(matchSpan(lines, TITLE) && matchSpan(lines, NUMBER)) && itemNames(lines).some((item) => vatItemCategory(item) !== null);
+    return names.some((item) => vatItemCategory(item) !== null);
   },
 
   parse(doc) {
