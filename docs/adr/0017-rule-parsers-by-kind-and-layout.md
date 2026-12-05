@@ -4,6 +4,8 @@
 
 **Amended by [ADR-0044](0044-tiered-recognition-with-llm-fallback.md) (2026-12-04).** Recognition now uses a three-tier funnel: exact layouts, then generic rule parsers when zero exact layouts match, then an optional per-material LLM/VLM fallback (`model:*`) judged by the same deterministic checks. All `model:*` face facts are `fact_correctable`.
 
+**Amended by [ADR-0045](0045-vat-einvoice-default-hospitality.md) (2026-12-05).** `vat_invoice/einvoice` now recognises any valid national 全电发票 on its title and 20-digit invoice number without an item-category allowlist; non-accommodation, non-transport items default to 招待费 (`hospitality`) without requiring a 餐饮小票. Only explicit dining items pair with 餐饮小票, and dining missing/mismatch items use 「确认没有小票」 / 「补充小票」.
+
 With no model in the loop, rule parsers and the user are the only producers of 字段候选 (field candidates). We split parsing into two levels, a coarse 材料种类 (material kind) and pluggable 版式 (layouts), so a new vendor layout plugs in without touching downstream code. We also let the user edit any field, within limits set by where the value came from. Decided in [#154](https://github.com/liumingjian/reimburse-ai/issues/154).
 
 ## Decisions

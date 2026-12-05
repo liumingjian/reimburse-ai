@@ -13,7 +13,7 @@ afterEach(() => server.close());
 
 describe('scenario builder', () => {
   it('names the stage a task stopped in when a later stage was asked for', async () => {
-    await expect(scenario(server).at('review', { materials: ['m01', 'm12'] })).rejects.toThrow(
+    await expect(scenario(server).at('review', { materials: ['m01', 'm11'] })).rejects.toThrow(
       /asked for stage review, but after answering the 住宿 trio the task is at pending \/ answer_pending \(open items: /,
     );
   });

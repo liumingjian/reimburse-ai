@@ -27,7 +27,7 @@ describe('llmConfigFromEnv', () => {
   });
 
   it('parses configured endpoint, trims trailing slash, applies defaults and clamps concurrency to 1..4', () => {
-    expect(LLM_PROMPT_VERSION).toBe('2');
+    expect(LLM_PROMPT_VERSION).toBe('3');
     expect(
       llmConfigFromEnv({
         BAOX_LLM_BASE_URL: 'https://api.example.com/v1///',

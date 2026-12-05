@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GENERATED_DIR, SAMPLE_MATERIALS } from '@baox/fixtures';
 import { TaskSnapshotSchema, type TaskSnapshot } from '@baox/contract';
-import type { Page } from '@playwright/test';
+import type { Browser, Page } from '@playwright/test';
 import { answerStayGaps, expect, signIn, test } from './fixture';
 
 // Slice 08 (#187) on the real server: 待确认项 (pending items) answered on the pending page. An unrecognised PDF is
@@ -28,15 +28,24 @@ async function inventoried(page: Page, files: readonly File[]): Promise<TaskSnap
   return snapshotOf(await page.request.get(`/api/tasks/${taskId}`));
 }
 
-test('认不出的 PDF 选「手工补填」：在同一张表里选定材料种类、对照原件填写后，待确认项都处理完', async ({ page }) => {
+// A genuinely non-invoice PDF that stays unrecognised under ADR-0045 (where all valid 全电发票 including m12 are recognised).
+async function unrecognisedVoucherPdf(browser: Browser): Promise<File> {
+  const temp = await browser.newPage();
+  await temp.setContent('<html><body style="font-family:sans-serif;padding:48px"><h1>其他报销凭证</h1><p>凭证号：MISC-2026-0814</p><p>合计：240.00</p></body></html>');
+  const buffer = await temp.pdf({ format: 'A4' });
+  await temp.close();
+  return { name: '其他凭证.pdf', mimeType: 'application/pdf', buffer };
+}
+
+test('认不出的 PDF 选「手工补填」：在同一张表里选定材料种类、对照原件填写后，待确认项都处理完', async ({ page, browser }) => {
   await signIn(page);
-  const officeSupplies = sample('m12');
-  const { task } = await inventoried(page, [officeSupplies]);
+  const voucher = await unrecognisedVoucherPdf(browser);
+  const { task } = await inventoried(page, [voucher]);
   await page.goto(`/#/task/${task.taskId}/pending`);
 
-  await expect(page.getByRole('heading', { name: `认不出「${officeSupplies.name}」` })).toBeVisible();
+  await expect(page.getByRole('heading', { name: `认不出「${voucher.name}」` })).toBeVisible();
   await page.getByRole('button', { name: '手工补填' }).click();
-  const form = page.getByRole('form', { name: `手工补填「${officeSupplies.name}」` });
+  const form = page.getByRole('form', { name: `手工补填「${voucher.name}」` });
   await form.getByLabel('材料种类 *').selectOption({ label: '全电发票' });
   const fill = (label: string, value: string) => form.getByLabel(`${label} *`, { exact: true }).fill(value);
   await fill('发票号码', '26312000000103317791');

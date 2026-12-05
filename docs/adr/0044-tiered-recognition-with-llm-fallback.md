@@ -2,6 +2,8 @@
 
 **Status: accepted (2026-12-04).** Amends [ADR-0017](0017-rule-parsers-by-kind-and-layout.md) and [standalone-app.md](../design/standalone-app.md).
 
+**Amended by [ADR-0045](0045-vat-einvoice-default-hospitality.md) (2026-12-05).** Anchored L2 `vat_invoice` repair accepts any valid item name (defaulting non-accommodation, non-transport items to 招待费) while keeping unanchored `vat_invoice` / `rail_ticket` classification strictly forbidden.
+
 Per-vendor layout parsers cannot exhaustively cover long-tail ride-hailing platforms (`ride_itinerary`) or diverse hotel chains and independent hotels (`hotel_folio`). On-site printed paper folios uploaded as mobile photos also fail local PP-OCRv4 and strict geometric label rules when skewed, dimly lit, creased, or faintly printed. At the same time, running an external multimodal model on every uploaded file is too slow, too costly, and weakens determinism on the 80–90% of materials that follow standard formats.
 
 ## Decision

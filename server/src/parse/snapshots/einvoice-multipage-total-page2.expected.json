@@ -1,0 +1,22 @@
+{
+  "about": "ADR-0045 QA regression: 2-page passenger-transport 数电票 whose 价税合计（小写） sits on Page 2 (with hyphenated QR date and wrapped item + discount row on Page 1).",
+  "outcome": "recognised",
+  "layout": "vat_invoice/einvoice",
+  "missing": [],
+  "findings": [
+    "qr_match"
+  ],
+  "facts": {
+    "invoiceNumber": "26117000000000003872",
+    "issueDate": "2026-10-13",
+    "invoiceType": "普票",
+    "buyerName": "某某科技(北京)有限公司",
+    "buyerTaxId": "91110100XXXXXXXX0A",
+    "sellerName": "某某出行科技有限公司",
+    "sellerTaxId": "91110100YYYYYYYY0B",
+    "itemName": "*交通运输服务*客运服务费",
+    "netAmount": "375.96",
+    "taxAmount": "11.28",
+    "totalAmount": "387.24"
+  }
+}

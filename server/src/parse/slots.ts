@@ -1,14 +1,12 @@
 import type { ExpenseCategory, MaterialKind } from '@baox/contract';
 
-// Recognition slots (ADR-0017): per material kind (材料种类), what a layout of that kind extracts and what the
-// manual-fill form asks for. Recognition imports only this; what a recognised material means downstream (event
+// Recognition slots (ADR-0017, ADR-0045): per material kind (材料种类), what a layout of that kind extracts and what
+// the manual-fill form asks for. Recognition imports only this; what a recognised material means downstream (event
 // dating, identity, which expense category (费用类别) a line gets) is kind policy (`../kind-policy.ts`).
 //
-// One exception, owned here on purpose: the v1 item map (`CATEGORIES`, `itemParts`, `vatItemCategory`), which reads an
-// e-invoice item name as an expense category. The e-invoice layout recognises a fully-digitalised VAT e-invoice
-// (全电发票) only when one of its items maps to a category, so recognition needs the map, and recognition may not
-// import kind policy. Kind policy and the other downstream modules import it from here rather than through a
-// re-export.
+// Shared item-category helpers (`CATEGORIES`, `itemParts`, `explicitVatItemCategory`, `isDiningVatItem`,
+// `vatItemCategory`) live here so `einvoice.ts` can anchor multi-row invoices on explicit accommodation / passenger
+// transport / dining rows without importing `kind-policy.ts`, while downstream modules read the exact same rules.
 
 export type SlotFormat = 'text' | 'date' | 'money';
 export type Slot = { key: string; label: string; required: boolean; format: SlotFormat };
@@ -128,13 +126,11 @@ const PASSENGER_TRANSPORT = /^(客运|网约车|出租车|打车|专车|快车|�
 const PARENT_ACCOMMODATION = /^(?:(?:预订|代订)?住宿费|(?:预订|代订)?住宿服务(?=$|[（(0-9¥￥]))/;
 const PARENT_HOSPITALITY = /^(?:餐饮服务|餐饮费|餐费)(?=$|[（(0-9¥￥])/;
 
-// The v1 item rows, as they are actually printed. A face names either the fine 税收分类 (`*住宿服务*`, `*运输服务*`) or
-// its parent class (`*交通运输服务*` on ride-hailing invoices, `*生产生活服务*` on hotel and dining ones), so both
-// spellings map here — a parent class only together with a description that names the v1 service, because the parent
-// covers more than v1 does. The categories themselves are unchanged: this adds no 费用类别 (expense category) and no
-// 材料种类 (material kind) to ADR-0017's v1 matrix. `vat_invoice/einvoice` gates recognition on the same map, so what
-// the layout accepts and what a line is categorised as can never drift apart.
-export function vatItemCategory(itemName: string | undefined): ExpenseCategory | null {
+// Explicit VAT item categories by fine 税收分类 (`*住宿服务*`, `*运输服务*`, `*餐饮服务*`) or guarded parent class
+// (`*交通运输服务*` passenger transport, `*生产生活服务*` accommodation/dining). Returns null for all other items so:
+// 1. multi-row invoices (e.g. ride-hailing + `*经纪代理服务*平台服务费`, #201) always anchor on the explicit service row;
+// 2. only explicit dining invoices require a 餐饮小票 (`isDiningVatItem`), per ADR-0045.
+export function explicitVatItemCategory(itemName: string | undefined): ExpenseCategory | null {
   const parts = itemParts(itemName);
   const taxClass = parts?.[1];
   const description = parts?.[2] ?? '';
@@ -147,6 +143,19 @@ export function vatItemCategory(itemName: string | undefined): ExpenseCategory |
   if (taxClass === '运输服务') return CATEGORIES.city_transport;
   if (taxClass === '交通运输服务') return PASSENGER_TRANSPORT.test(description) ? CATEGORIES.city_transport : null;
   return null;
+}
+
+// True only for explicit dining VAT invoices (`*餐饮服务*` or `*生产生活服务*餐饮服务|餐费|餐饮费`), which pair with
+// 餐饮小票 (`dining_receipt`). Other VAT e-invoices default to 招待费 without requiring a dining receipt (ADR-0045).
+export function isDiningVatItem(itemName: string | undefined): boolean {
+  return explicitVatItemCategory(itemName)?.code === CATEGORIES.hospitality.code;
+}
+
+// Effective VAT e-invoice 费用类别 (ADR-0045): explicit accommodation and passenger transport keep their exact rules;
+// every other non-empty item (explicit dining, liquor, food, supplies, general services, etc.) defaults to 招待费.
+export function vatItemCategory(itemName: string | undefined): ExpenseCategory | null {
+  if (!itemName?.trim()) return null;
+  return explicitVatItemCategory(itemName) ?? CATEGORIES.hospitality;
 }
 
 export function slotOf(kind: MaterialKind, key: string): Slot | undefined {

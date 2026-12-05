@@ -564,7 +564,7 @@ describe('ride_itinerary/generic', () => {
   });
 
   it('rejects non-itinerary documents and incomplete table headers', () => {
-    expect(dispatch(caseDoc('fixture-m12-office-supplies-invoice'), LAYOUTS)).toMatchObject({ outcome: 'unrecognised', reason: 'no_layout' });
+    expect(dispatch(caseDoc('fixture-m12-office-supplies-invoice'), LAYOUTS)).toMatchObject({ outcome: 'recognised', kind: 'vat_invoice', layout: 'einvoice' });
     expect(dispatch(caseDoc('fixture-m02-hotel-folio'), LAYOUTS)).toMatchObject({ outcome: 'recognised', kind: 'hotel_folio', layout: 'labelled' });
     expect(dispatch(caseDoc('fixture-m13-dining-receipt'), LAYOUTS)).toMatchObject({ outcome: 'recognised', kind: 'dining_receipt', layout: 'labelled' });
 

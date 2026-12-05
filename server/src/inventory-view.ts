@@ -7,7 +7,7 @@ import { pairHotelStays } from './hotel-stay';
 import { deriveDiningEvidence, diningProblem } from './dining-evidence';
 import { KINDS, type EventDraft } from './kind-policy';
 import { slotCents } from './money-date';
-import { CATEGORIES, fieldLabel, slotOf, type Slot, type SlotFormat } from './parse/slots';
+import { CATEGORIES, fieldLabel, isDiningVatItem, slotOf, type Slot, type SlotFormat } from './parse/slots';
 import { HOTEL_STAY_FINDING_CODES, hotelFolioStayFindings, isVatAmountConserved } from './parse/validators';
 import { chosen, EXCLUDE, givenUpOf, settle, type AnswerCheck, type Answerable, type StoredAnswers } from './pending/answers';
 import { missingReference } from './pending/missing-reference';
@@ -754,10 +754,17 @@ export function inventoryView(
   const stayIds = stayVoucherIds(ordered.map(({ material, draft }) => ({ voucherMaterialId: material.materialId, category: draft.category })));
   const stayInvoices: TrioVoucher[] = includedWorked.flatMap((w) => (stayIds.has(w.m.materialId) ? [{ materialId: w.m.materialId, fileName: w.m.fileName, values: w.values }] : []));
 
+  const workedById = new Map(includedWorked.map((w) => [w.m.materialId, w]));
   // Pairing: a hotel invoice and its folio form one stay (`hotel-stay.ts`).
   const stays = new Map(pairHotelStays(stayInvoices, folios).map((stay) => [stay.invoiceId, stay]));
   const linked = new Map<string, string[]>([...stays.values()].flatMap((stay) => [[stay.invoiceId, [stay.folioId]], [stay.folioId, [stay.invoiceId]]]));
-  const diningInvoices = ordered.filter(({ draft }) => draft.category.code === 'hospitality');
+  // Only explicit dining VAT invoices (`*餐饮服务*`, `*生产生活服务*餐饮服务|餐费|餐饮费`) participate in 餐饮小票
+  // pairing; other VAT e-invoices that default to 招待费 (ADR-0045) need no companion dining receipt.
+  const isExplicitDiningInvoice = (materialId: string) => {
+    const w = workedById.get(materialId);
+    return w?.resolved?.kind === 'vat_invoice' && isDiningVatItem(w.values['itemName']);
+  };
+  const diningInvoices = ordered.filter(({ material, draft }) => draft.category.code === 'hospitality' && isExplicitDiningInvoice(material.materialId));
   const diningReceipts = includedWorked.filter((w) => w.resolved?.kind === 'dining_receipt' && !w.reference && !w.items.some(isOpen));
   const receiptIds = new Set(diningReceipts.map((receipt) => receipt.m.materialId));
   const dining = deriveDiningEvidence({
@@ -847,16 +854,29 @@ export function inventoryView(
   const diningItems = new Map<string, PendingItem[]>();
   if (results && waiting === 0) {
     const unpairedPaidAmounts = [...new Set(diningReceipts.filter((receipt) => !linked.has(receipt.m.materialId)).flatMap((receipt) => receipt.values['paidAmount'] ? [receipt.values['paidAmount']] : []))];
-    for (const { material, draft } of ordered) {
-      if (draft.category.code !== 'hospitality' || (receiptByInvoice.has(material.materialId) && !answers.has(`${DINING_ITEM_CODES.receiptMissing}.${material.materialId}`))) continue;
+    for (const { material, draft } of diningInvoices) {
+      const missingItemId = `${DINING_ITEM_CODES.receiptMissing}.${material.materialId}`;
+      const mismatchItemId = `${DINING_ITEM_CODES.amountMismatch}.${material.materialId}`;
+      // Carry the latest absence / manual-date answer across `dining_amount_mismatch` <-> `dining_receipt_missing`
+      // transitions so excluding an unrelated mismatched receipt never re-opens an already resolved invoice.
+      let priorAnswer: PendingAnswer | null = null;
+      for (const [id, value] of answers) {
+        if (id === missingItemId || id === mismatchItemId) priorAnswer = value;
+      }
+      if (receiptByInvoice.has(material.materialId) && !priorAnswer) continue;
       const mismatch = !receiptByInvoice.has(material.materialId) && unpairedPaidAmounts.length > 0 && !unpairedPaidAmounts.includes(draft.grossAmount);
       const code = mismatch ? DINING_ITEM_CODES.amountMismatch : DINING_ITEM_CODES.receiptMissing;
       const copy = mismatch ? DINING_COPY.amountMismatch : DINING_COPY.receiptMissing;
       const why = mismatch ? DINING_COPY.amountMismatch.why(draft.grossAmount, unpairedPaidAmounts) : DINING_COPY.receiptMissing.why(draft.grossAmount);
       const base = choice(`${code}.${material.materialId}`, material.materialId, copy.title(material.fileName), why, [EXCLUDE]);
-      const proposed = mismatch ? base : missingReference(base, [{ key: 'date', label: '实际用餐日期', required: true, format: 'date', placeholder: 'YYYY-MM-DD' }]);
-      const item = settle(proposed, answers);
-      if (!fieldAnswer(item.answer).date && !mismatch) item.answer = { ...fieldAnswer(item.answer), date: draft.date };
+      const proposed = missingReference(
+        base,
+        [{ key: 'date', label: '实际用餐日期', required: true, format: 'date', placeholder: 'YYYY-MM-DD' }],
+        { confirmNoneLabel: '确认没有小票' },
+      );
+      const itemAnswers = priorAnswer ? new Map([[proposed.itemId, priorAnswer]]) : answers;
+      const item = settle(proposed, itemAnswers);
+      if (!fieldAnswer(item.answer).date) item.answer = { ...fieldAnswer(item.answer), date: draft.date };
       if (receiptByInvoice.has(material.materialId)) {
         delete item.referenceSupplement;
         item.title = `餐饮发票「${material.fileName}」的用餐日期`;
@@ -926,7 +946,6 @@ export function inventoryView(
     }];
   });
 
-  const workedById = new Map(includedWorked.map((w) => [w.m.materialId, w]));
   const reviewReasonOf = (w: Worked | undefined, fieldKey: string): ReviewFieldReason | null => {
     if (!w?.resolved) return null;
     const source = w.sources.get(fieldKey);

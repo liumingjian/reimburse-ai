@@ -659,7 +659,7 @@ const VAT_INVOICE_REPAIR_SCHEMA_PROMPT = `当且仅当该拍照或扫描件已�
   "buyerTaxId": { "value": "购买方纳税人识别号（15-20位字母数字）", "quote": "原文" } | null,
   "sellerName": { "value": "销售方名称", "quote": "原文" } | null,
   "sellerTaxId": { "value": "销售方纳税人识别号（15-20位字母数字）", "quote": "原文" } | null,
-  "itemName": { "value": "完整项目名称，含星号税收分类，如 *住宿服务*住宿费、*餐饮服务*餐费、*交通运输服务*客运服务费", "quote": "原文" } | null,
+  "itemName": { "value": "完整项目名称，含星号税收分类，如 *住宿服务*住宿费、*餐饮服务*餐费、*交通运输服务*客运服务费、*酒*白酒", "quote": "原文" } | null,
   "netAmount": { "value": "合计行不含税金额，两位小数", "quote": "原文" } | null,
   "taxAmount": { "value": "合计行税额，两位小数（免税/零税率写 0.00）", "quote": "原文" } | null,
   "totalAmount": { "value": "价税合计（小写），两位小数", "quote": "原文" } | null
@@ -716,9 +716,9 @@ const vatInvoiceHandler: LlmKindHandler = {
     const itemQuoted = readQuotedField(raw, 'itemName');
     if (itemQuoted) {
       const cleanedItem = itemQuoted.value.trim().replace(/＊/g, '*');
-      // Enforce v1 item scope (`vatItemCategory(itemName) !== null`): never admit out-of-scope invoices (e.g. 办公用品).
-      if (vatItemCategory(cleanedItem) === null) return null;
-      add('itemName', cleanedItem, itemQuoted.quote);
+      // ADR-0045: any non-empty item name is accepted on an anchored 全电发票 (non-accommodation, non-transport items
+      // default to 招待费).
+      if (vatItemCategory(cleanedItem) !== null) add('itemName', cleanedItem, itemQuoted.quote);
     }
 
     const numberQuoted = readQuotedField(raw, 'invoiceNumber');

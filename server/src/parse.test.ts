@@ -36,7 +36,7 @@ const inventory = async (stage: 'inventory' | 'pending' | 'project', materials: 
   (await scenario(server, signedIn).at(stage, { materials, stayTrio: 'answered' })).reached;
 
 describe('the vat_invoice/einvoice layout on @baox/fixtures', () => {
-  it('parses m01, m03, m05 and r201 into their face fields; m06 parses via the generic itinerary layout and pairs with m05; m12 stays unrecognised', async () => {
+  it('parses m01, m03, m05, m12 and r201 into their face fields; m06 parses via the generic itinerary layout and pairs with m05; m12 defaults to 招待费 without a dining receipt', async () => {
     await useParser(inlineExecutor());
     const snapshot = await inventory('pending', ['m01', 'm02', 'm03', 'm05', 'm06', 'm12', 'r201']);
 
@@ -94,15 +94,24 @@ describe('the vat_invoice/einvoice layout on @baox/fixtures', () => {
     expect(caocaoItinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'generic', role: 'reference', status: 'ok', pendingItemIds: [], linkedMaterialIds: [caocao.materialId] });
     expect(caocao).toMatchObject({ status: 'ok', pendingItemIds: [], linkedMaterialIds: [caocaoItinerary.materialId] });
 
+    // ADR-0045: m12 (*办公用品*文具) is recognised as a valid 全电发票 and defaults to 招待费 without requiring a 餐饮小票.
     const supplies = byFileName(snapshot, sample('m12').name);
-    expect(supplies).toMatchObject({ kind: null, layout: null, role: 'pending', status: 'pending', fields: [] });
-    expect(supplies.pendingItemIds).toHaveLength(1);
-    expect(snapshot.inventory.ungroupedMaterialIds).toContain(supplies.materialId);
+    expect(supplies).toMatchObject({ kind: 'vat_invoice', layout: 'einvoice', categoryLabel: '招待费', role: 'primary_voucher', status: 'ok', pendingItemIds: [] });
+    expect(fieldValues(supplies, EINVOICE)).toMatchObject({
+      invoiceNumber: '26312000000103317791',
+      issueDate: '2026-08-14',
+      invoiceType: '普票',
+      sellerName: '上海某某办公用品有限公司',
+      itemName: '*办公用品*文具',
+      netAmount: '226.42',
+      taxAmount: '13.58',
+      totalAmount: '240.00',
+    });
+    expect(snapshot.lines).toContainEqual(expect.objectContaining({ voucherMaterialId: supplies.materialId, category: { code: 'hospitality', label: '招待费' }, grossAmount: '240.00' }));
 
     // m03 and r201 are ride-hailing invoices without itineraries: no expense city, so each waits on ride_itinerary_missing (#188).
-    // m12 is an unrecognised office-supplies invoice.
-    expect(snapshot.inventory.summary).toMatchObject({ materialCount: 7, okCount: 4, pendingMaterialCount: 3, voucherCount: 2, referenceCount: 2, openPendingItemCount: 3 });
-    // Unrecognised materials leave 待确认项 open: the task moves on to pending items.
+    expect(snapshot.inventory.summary).toMatchObject({ materialCount: 7, okCount: 5, pendingMaterialCount: 2, voucherCount: 3, referenceCount: 2, openPendingItemCount: 2 });
+    // Missing itineraries leave 待确认项 open: the task moves on to pending items.
     expect(snapshot.stage).toBe('pending');
     expect(snapshot.step.kind).toBe('answer_pending');
   });

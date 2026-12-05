@@ -375,9 +375,9 @@ export const PendingItemSchema = z.object({
 export type PendingItem = z.infer<typeof PendingItemSchema>;
 
 export function pendingSupplementLabel(item: PendingItem): string | null {
-  if (item.referenceSupplement) return '补充账单';
+  if (item.referenceSupplement) return item.dining?.supplement === 'receipt' ? '补充小票' : '补充账单';
   if (item.status !== 'open') return null;
-  if (item.dining?.supplement === 'receipt') return '补充账单';
+  if (item.dining?.supplement === 'receipt') return '补充小票';
   if (item.dining?.supplement === 'invoice') return '补传餐饮发票';
   return null;
 }
@@ -568,7 +568,7 @@ export const DINING_COPY = {
   amountMismatch: {
     title: (fileName: string) => `餐饮发票「${fileName}」与餐饮小票金额不一致`,
     why: (totalAmount: string, paidAmounts: readonly string[]) =>
-      `这张餐饮发票价税合计 ${totalAmount} 元，未配对餐饮小票的实付金额 ${paidAmounts.join('、')} 元，金额不一致。餐饮小票的实付金额要与发票价税合计一分不差。请追加上传正确的餐饮小票后重新盘点，或排除这张发票。`,
+      `这张餐饮发票价税合计 ${totalAmount} 元，未配对餐饮小票的实付金额 ${paidAmounts.join('、')} 元，金额不一致。餐饮小票的实付金额要与发票价税合计一分不差。可补充小票、填写实际用餐日期、确认没有小票并使用开票日期，或忽略这张发票。`,
   },
   invoiceMissing: {
     title: (fileName: string) => `餐饮小票「${fileName}」缺少发票`,
@@ -578,7 +578,7 @@ export const DINING_COPY = {
   receiptMissing: {
     title: (fileName: string) => `餐饮发票「${fileName}」缺少餐饮小票`,
     why: (totalAmount: string | undefined) =>
-      `这张餐饮发票${totalAmount ? `（价税合计 ${totalAmount} 元）` : ''}没有配对到餐饮小票。可补充账单、填写实际用餐日期，或确认没有账单并使用开票日期。`,
+      `这张餐饮发票${totalAmount ? `（价税合计 ${totalAmount} 元）` : ''}没有配对到餐饮小票。可补充小票、填写实际用餐日期，或确认没有小票并使用开票日期。`,
   },
 } as const;
 
