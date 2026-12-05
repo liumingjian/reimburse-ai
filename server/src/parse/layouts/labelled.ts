@@ -47,9 +47,11 @@ const LABELS = {
   roomNumber: ['房号', '房间号', '房间编号', '客房号', 'RoomNo.', 'RoomNo', 'RoomNumber', 'Room'],
   folioTotal: [
     '消费合计', '收费', '费用合计', '账单合计', '消费总额', '应收合计', '实付合计',
+    '实付金额', '应付金额',
     '合计金额', '应付合计', '消费总计', '总消费', '账单总额', '费用总额', '总计',
     'Total', 'TotalAmount', 'TotalCharges', 'GrandTotal',
   ],
+  hotelName: ['酒店名称', '入住酒店', 'HotelName'],
   guestName: ['入住人', '姓名', '宾客姓名', '客人姓名', '住客姓名', '旅客姓名', '宾客', '客人', 'GuestName', 'Guest'],
   nights: ['天数', '晚数', '入住天数', '入住晚数', '房晚', '房晚数', '住宿天数', 'Nights', 'Night'],
   roomRate: ['房价', '房费单价', '每日房价', '日房价', 'RoomRate', 'Rate'],
@@ -74,6 +76,9 @@ const PHOTO_ROW_BAND = 0.85;
 const PHOTO_X_OVERLAP = 0.25;
 const NEIGHBOUR_SPLIT = 0.45;
 const BELOW_GAP = 1;
+// How far below a bare table column header (e.g. `房型名称 | 数量 | 原价 | 优惠金额 | 实付金额`) its first row's
+// amount cell may sit when a neighbouring description column wraps across lines and vertically centres the row.
+const TABLE_COLUMN_GAP = 6;
 
 // Optional trailing timestamps (`HH:MM` or `HH:MM:SS`, with optional `T` after whitespace compaction). Fixed-width date
 // shapes unambiguously allow a 1- or 2-digit hour; variable-width slash/dot dates require a 2-digit hour so day and
@@ -221,6 +226,57 @@ function valueOf(doc: ParseDoc, field: Field): Read | null {
   return text ? { text, raw: uncolon(value.raw), observations: [box, value] } : null;
 }
 
+// Folio money: standard two-decimal amounts (`3,640.00`, `¥309.92`, `309.92元`), plus whole-yuan or one-decimal
+// amounts when explicitly currency-marked (`¥317`, `317元`, `¥317.5`) so bare integers like room or order numbers are
+// never mistaken for totals.
+const CURRENCY_SHORTHAND = /^(?:[¥￥](-)?(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d))?|(-)?(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d))?元)$/;
+function folioMoney(text: string): number | null {
+  const cleaned = text.replace(/\s+/g, '');
+  const exact = cents(cleaned.replace(/元$/, ''));
+  if (exact !== null) return exact;
+  const short = CURRENCY_SHORTHAND.exec(cleaned);
+  if (!short) return null;
+  const negative = Boolean(short[1] ?? short[4]);
+  const whole = Number((short[2] ?? short[5] ?? '').replace(/,/g, ''));
+  const tenths = Number(short[3] ?? short[6] ?? '0');
+  const value = whole * 100 + tenths * 10;
+  return negative ? -value : value;
+}
+
+// Reads the money cell directly under a bare table column header (such as `实付金额` in an OTA 消费明细 table whose
+// wrapped room name vertically centres the numeric cells past `BELOW_GAP`). Requires a bare label (no inline value or
+// colon) sharing its horizontal row with at least two sibling column headers so form labels never steal unrelated
+// numbers lower on the page.
+function columnMoneyBelow(doc: ParseDoc, field: 'folioTotal' | 'paidAmount'): Read | null {
+  const found = labelOf(doc, field);
+  if (!found) return null;
+  const { box, label } = found;
+  if (carried(box.text, label) !== '' || /[:：]$/.test(compact(box.text))) return null;
+  const pageObs = doc.observations.filter((o) => o !== box && o.page === box.page);
+  const siblingsOnRow = pageObs.filter((o) => Math.abs(centre(o) - centre(box)) <= Math.max(box.height, o.height) * ROW_BAND);
+  if (siblingsOnRow.length < 2) return null;
+
+  const isLabel = (o: TextObservation) => allLabels.some((l) => carries(o, l));
+  const otherLabels = pageObs.filter(isLabel);
+  const belowLabel = otherLabels
+    .filter((l) => l.x < box.x + box.width && l.x + l.width > box.x && centre(l) < centre(box))
+    .sort((a, b) => centre(b) - centre(a))[0];
+
+  const candidate = pageObs
+    .filter((o) => {
+      if (isLabel(o)) return false;
+      const gap = box.y - (o.y + o.height);
+      if (gap < -box.height * ROW_BAND || gap > box.height * TABLE_COLUMN_GAP || o.y >= box.y) return false;
+      if (o.x >= box.x + box.width || o.x + o.width <= box.x) return false;
+      if (belowLabel && centre(belowLabel) > centre(o)) return false;
+      return !otherLabels.some((l) => l.x + l.width <= o.x && Math.abs(centre(l) - centre(o)) <= Math.max(l.height, o.height) * ROW_BAND);
+    })
+    .sort((a, b) => b.y - a.y)[0];
+  if (!candidate) return null;
+  const text = uncolon(candidate.text);
+  return text && folioMoney(text) !== null ? { text, raw: uncolon(candidate.raw), observations: [box, candidate] } : null;
+}
+
 function validDate(year: number, month: number, day: number): boolean {
   const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
@@ -308,15 +364,19 @@ export const labelled: Layout = {
     };
     const read = (key: Field) => valueOf(doc, key);
     const amount = (key: 'folioTotal' | 'paidAmount') => {
-      const value = read(key);
-      const parsed = value ? cents(value.text.replace(/元$/, '')) : null;
+      const value = read(key) ?? columnMoneyBelow(doc, key);
+      const parsed = value ? folioMoney(value.text) : null;
       if (value && parsed !== null) add(key, money(parsed), value.observations);
       return parsed;
     };
 
+    const labelledHotel = read('hotelName');
     const stayLabel = labelOf(doc, 'checkIn')?.box ?? labelOf(doc, 'stayRange')?.box;
-    const hotel = doc.observations.find((o) => HOTEL_NAME.test(compact(o.text)) && stayLabel && o.page === stayLabel.page && o.y > stayLabel.y);
-    if (hotel) add('hotelName', compact(hotel.raw), [hotel]);
+    const hotel = !labelledHotel
+      ? doc.observations.find((o) => HOTEL_NAME.test(compact(o.text)) && stayLabel && o.page === stayLabel.page && o.y > stayLabel.y)
+      : undefined;
+    if (labelledHotel) add('hotelName', labelledHotel.raw, labelledHotel.observations);
+    else if (hotel) add('hotelName', compact(hotel.raw), [hotel]);
     const guest = read('guestName');
     if (guest) add('guestName', guest.raw, guest.observations);
     const room = read('roomNumber');

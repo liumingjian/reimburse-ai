@@ -303,10 +303,12 @@ const HOTEL_FOLIO_SCHEMA_PROMPT = `当材料是酒店结账单/水单（hotel_fo
   "checkOut": { "value": "YYYY-MM-DD", "quote": "原文" } | null,
   "nights": { "value": "整数字符串", "quote": "原文" } | null,
   "roomRate": { "value": "两位小数如 380.00", "quote": "原文" } | null,
-  "folioTotal": { "value": "两位小数如 1140.00", "quote": "原文" } | null,
-  "paidAmount": { "value": "两位小数如 1140.00", "quote": "原文" } | null
+  "folioTotal": { "value": "消费合计/账单总计/最终实付金额（两位小数如 1140.00）", "quote": "原文" } | null,
+  "paidAmount": { "value": "已付款/预授权结算金额（两位小数如 1140.00；若单据仅印实付金额/应付总额且已填入 folioTotal，可留 null）", "quote": "原文" } | null
 }
-注意：绝对不要根据入住日期与天数推算离店日期，也不要反算金额；看不清的日期或金额必须填 null。`;
+注意：
+1. 绝对不要根据入住日期与天数推算离店日期，也不要反算金额；看不清的日期或金额必须填 null。
+2. 若单据是去哪儿/携程等平台消费明细或简化水单，未单列「消费合计」，而以「实付金额/应付金额/订单总额」作为本次住宿最终消费总额，必须将其填入 folioTotal（不要只填 paidAmount 而把 folioTotal 留空）；但「押金/预授权/部分已付」不是消费合计，禁止填入 folioTotal。`;
 
 const hotelFolioHandler: LlmKindHandler = {
   kind: 'hotel_folio',

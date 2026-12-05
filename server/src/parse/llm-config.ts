@@ -17,7 +17,7 @@ export type LlmConfig = {
   promptVersion?: string;
 };
 
-export const LLM_PROMPT_VERSION = '1';
+export const LLM_PROMPT_VERSION = '2';
 export const DEFAULT_LLM_TIMEOUT_MS = 30_000;
 export const DEFAULT_LLM_CONCURRENCY = 3;
 export const MIN_LLM_CONCURRENCY = 1;

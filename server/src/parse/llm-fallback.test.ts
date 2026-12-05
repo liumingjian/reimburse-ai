@@ -27,7 +27,7 @@ describe('llmConfigFromEnv', () => {
   });
 
   it('parses configured endpoint, trims trailing slash, applies defaults and clamps concurrency to 1..4', () => {
-    expect(LLM_PROMPT_VERSION).toBe('1');
+    expect(LLM_PROMPT_VERSION).toBe('2');
     expect(
       llmConfigFromEnv({
         BAOX_LLM_BASE_URL: 'https://api.example.com/v1///',
@@ -570,6 +570,9 @@ describe('L2 vision-model fallback for photographed & scanned 结账单', () => 
     expect(fake.requests).toHaveLength(1);
     const req = fake.requests[0]!;
     expect(req.model).toBe('qwen-vl-max');
+    const promptText = req.messages.map((m) => (typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n'))).join('\n');
+    expect(promptText).toContain('实付金额');
+    expect(promptText).toContain('押金/预授权');
     const userMsg = req.messages.find((m) => m.role === 'user');
     expect(Array.isArray(userMsg?.content)).toBe(true);
     const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];

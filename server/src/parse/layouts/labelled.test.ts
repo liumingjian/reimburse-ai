@@ -525,3 +525,66 @@ describe('hotel_folio/labelled on the r210 photo', () => {
     for (const key of ['checkIn', 'checkOut', 'folioTotal']) expect(outcome.candidates.find((c) => c.key === key)?.refs[0]?.observationIds).toHaveLength(2);
   });
 });
+
+describe('hotel_folio/labelled on OTA 消费明细 PDFs (QA regression)', () => {
+  function otaFolio(paidCell: string, dateRange = '2026-11-09至 2026-11-10'): ParseDoc {
+    const h = 10;
+    const obs: TextObservation[] = [
+      { id: 'p1.1', page: 1, x: 266, y: 722, width: 64, height: 16, text: '消费明细', raw: '消费明细' },
+      { id: 'p1.2', page: 1, x: 36, y: 511, width: 250, height: h, text: '酒店名称:测试和平国际酒店(测试店)', raw: '酒店名称：测试和平国际酒店(测试店)' },
+      { id: 'p1.3', page: 1, x: 36, y: 495, width: 170, height: h, text: `入住日期: ${dateRange}`, raw: `入住日期： ${dateRange}` },
+      { id: 'p1.4', page: 1, x: 64, y: 459, width: 40, height: h, text: '房型名称', raw: '房型名称' },
+      { id: 'p1.5', page: 1, x: 174, y: 459, width: 20, height: h, text: '数量', raw: '数量' },
+      { id: 'p1.6', page: 1, x: 276, y: 459, width: 20, height: h, text: '原价', raw: '原价' },
+      { id: 'p1.7', page: 1, x: 368, y: 459, width: 40, height: h, text: '优惠金额', raw: '优惠金额' },
+      { id: 'p1.8', page: 1, x: 480, y: 459, width: 40, height: h, text: '实付金额', raw: '实付金额' },
+      { id: 'p1.9', page: 1, x: 48, y: 420, width: 83, height: h, text: '高级大床房(舒睡', raw: '高级大床房（舒睡' },
+      { id: 'p1.10', page: 1, x: 48, y: 404, width: 83, height: h, text: '床品+落地窗+采光', raw: '床品+落地窗+采光' },
+      { id: 'p1.11', page: 1, x: 48, y: 388, width: 20, height: h, text: '好)', raw: '好）' },
+      { id: 'p1.12', page: 1, x: 181, y: 404, width: 6, height: h, text: '1', raw: '1' },
+      { id: 'p1.13', page: 1, x: 276, y: 404, width: 20, height: h, text: '¥472', raw: '¥472' },
+      { id: 'p1.14', page: 1, x: 370, y: 404, width: 35, height: h, text: '¥162.08', raw: '¥162.08' },
+      { id: 'p1.15', page: 1, x: 482, y: 404, width: 35, height: h, text: paidCell, raw: paidCell },
+    ];
+    return { mediaType: 'pdf', pageCount: 1, codes: [], observations: obs };
+  }
+
+  it('recognises an OTA 消费明细 with labelled 酒店名称, inline 入住日期 range, and table-column 实付金额 (decimal & whole-yuan ¥)', () => {
+    const decimal = recognised(otaFolio('¥309.92'));
+    expect(decimal).toMatchObject({ kind: 'hotel_folio', layout: 'labelled', missing: [], findings: [] });
+    expect(values(decimal)).toEqual({
+      hotelName: '测试和平国际酒店(测试店)',
+      checkIn: '2026-11-09',
+      checkOut: '2026-11-10',
+      folioTotal: '309.92',
+    });
+
+    const wholeYuan = recognised(otaFolio('¥317', '2026-11-10至 2026-11-11'));
+    expect(wholeYuan).toMatchObject({ kind: 'hotel_folio', layout: 'labelled', missing: [], findings: [] });
+    expect(values(wholeYuan)).toEqual({
+      hotelName: '测试和平国际酒店(测试店)',
+      checkIn: '2026-11-10',
+      checkOut: '2026-11-11',
+      folioTotal: '317.00',
+    });
+  });
+
+  it('rejects bare unmarked integers in a table column and keeps 消费合计 + 实付金额 distinct when both appear', () => {
+    // A bare integer without ¥ or 元 (e.g. a room/order number) is never coerced into folioTotal.
+    expect(recognised(otaFolio('317')).missing).toEqual(['folioTotal']);
+
+    // Traditional PMS folio printing both 消费合计 and 实付金额 keeps both fields distinct.
+    const both = photo([
+      ['入住日期', '2026-11-09'],
+      ['离店日期', '2026-11-10'],
+      ['消费合计', '472.00'],
+      ['实付金额', '309.92'],
+    ]);
+    expect(values(recognised(both))).toEqual({
+      checkIn: '2026-11-09',
+      checkOut: '2026-11-10',
+      folioTotal: '472.00',
+      paidAmount: '309.92',
+    });
+  });
+});
