@@ -60,6 +60,22 @@ describe('llmConfigFromEnv', () => {
         BAOX_LLM_CONCURRENCY: '0',
       }),
     ).toMatchObject({ concurrency: 1, textModel: '', visionModel: 'qwen-vl-max' });
+
+    expect(
+      llmConfigFromEnv({
+        BAOX_LLM_BASE_URL: 'https://api.example.com/v1',
+        BAOX_LLM_TEXT_MODEL: 'gpt-6.2-sol',
+        BAOX_LLM_REASONING_EFFORT: ' HIGH ',
+      }),
+    ).toMatchObject({ textModel: 'gpt-6.2-sol', reasoningEffort: 'high' });
+
+    expect(
+      llmConfigFromEnv({
+        BAOX_LLM_BASE_URL: 'https://api.example.com/v1',
+        BAOX_LLM_TEXT_MODEL: 'gpt-6.2-sol',
+        BAOX_LLM_REASONING_EFFORT: 'bogus',
+      })?.reasoningEffort,
+    ).toBeUndefined();
   });
 });
 

@@ -283,4 +283,29 @@ describe('requestChatJson proxy support', () => {
     expect(result).toEqual({ ok: false, reason: 'timeout' });
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
+
+  it('sends reasoning_effort only when configured on LlmConfig', async () => {
+    clearProxyEnv();
+    const seenBodies: Record<string, unknown>[] = [];
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        seenBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ok: true }) } }] }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+
+    const withoutEffort = await requestChatJson(configFor(baseUrl), { model: 'm1', systemPrompt: 's', userText: 'u' });
+    const withEffort = await requestChatJson({ ...configFor(baseUrl), reasoningEffort: 'high' }, { model: 'm1', systemPrompt: 's', userText: 'u' });
+
+    expect(withoutEffort).toEqual({ ok: true, data: { ok: true } });
+    expect(withEffort).toEqual({ ok: true, data: { ok: true } });
+    expect(seenBodies[0]).not.toHaveProperty('reasoning_effort');
+    expect(seenBodies[1]).toMatchObject({ model: 'm1', reasoning_effort: 'high' });
+  });
 });

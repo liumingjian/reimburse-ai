@@ -323,6 +323,7 @@ export async function requestChatJson(config: LlmConfig, req: ChatJsonRequest, s
   const body = JSON.stringify({
     model: req.model,
     temperature: 0,
+    ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: req.systemPrompt },

@@ -37,6 +37,9 @@ Environment=LD_LIBRARY_PATH=/opt/tools/baox/runtime/gcc-12.5.0/lib64
 # The legacy `~/.baox` import (ADR-0015) runs once, when the first administrator is created. This path never exists,
 # so this instance imports nothing and starts from an empty database.
 Environment=BAOX_HOME=/opt/tools/baox/no-legacy-import
+# Optional host-owned LLM/VLM fallback settings (`BAOX_LLM_*` and optional proxy overrides, ADR-0044); root:baox 0640,
+# outside every release so secrets never live in git and survive operator upgrades. Leading `-` keeps L1-only hosts clean.
+EnvironmentFile=-/opt/tools/baox/etc/llm.env
 UMask=0077
 
 # The host's 14 GiB are shared with MySQL, an Oracle client, Grafana and docker, 7.1 GiB already in use. Past
