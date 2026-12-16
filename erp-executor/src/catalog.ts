@@ -4,6 +4,7 @@
 // query service ExecuteBillQuery, with the user's logged-in session; nothing is written.
 
 import { evalIn, type CdpSession } from './cdp';
+import { ManualStopError } from './pace';
 
 const QUERY_SERVICE = 'Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.ExecuteBillQuery.common.kdsvc';
 // Business objects read from ER_ExpReimbursement's metadata (LookUpObjectFormId), 2026-09-05.
@@ -38,6 +39,7 @@ export async function queryRows(session: CdpSession, { formId, fieldKeys, filter
   try {
     out = await evalIn(session, buildSnippet({ FormId: formId, FieldKeys: fieldKeys, FilterString: filter, StartRow: 0, Limit: limit }), { timeout: 30_000 });
   } catch (error: any) {
+    if (error instanceof ManualStopError) throw error;
     return { ok: false, reason: error?.message ?? String(error) };
   }
   const body = out?.parsed;

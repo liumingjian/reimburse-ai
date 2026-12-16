@@ -199,6 +199,7 @@ export const REOPEN_UPLOAD_ERRORS = {
 // notAllowed：对账结果不允许这个处置（页面只渲染 allowedActions，服务端仍然再核一次）。
 export const ERP_ACTION_ERRORS = {
   notReady: '现在还不能去报销，请先完成整单明细确认。',
+  notRunning: '当前没有正在运行的去报销或对账。',
   notReconciling: '这个任务现在不在对账中。',
   notAllowed: '当前对账结果不允许这个处置。',
   // Another task of the same 应用账号 (app account) holds that account's ERP lease; names no task (ADR-0019).
@@ -226,12 +227,32 @@ export const EXECUTOR_OFFLINE_CODE = 'executor_offline';
 // The web adapter keeps its code and message; every other task-action 409 is stale_step.
 export const ERP_IN_USE_CODE = 'erp_in_use';
 
+// 手动停止（ADR-0046）：中止当前正在运行的去报销或对账，保持报销任务打开、绝不触发自动重新去报销。
+export const MANUAL_STOP_CODE = 'manual_stop';
+
+export const MANUAL_STOP_COPY = {
+  fillButton: '停止填报',
+  reconcileButton: '停止对账',
+  stoppingButton: '正在停止…',
+  fillBeforeAttemptConsequence: '停止只会中止本次后台运行并关闭专用浏览器，报销任务不会作废，稍后可重新去报销。',
+  fillAfterAttemptConsequence: '报销系统可能已收到部分数据，停止后将进入对账确认实际状态，不会自动重填。',
+  reconcileConsequence: '对账只读报销系统，停止后将留在对账页并保留已有对账记录。',
+  fillDialogTitle: '停止本次填报？',
+  reconcileDialogTitle: '停止本次对账？',
+  reconcileRunningTitle: '正在只读核对报销系统里的这张报销单。',
+  reconcileRunningSubtitle: '对账不会写入报销系统；刷新状态只会读取已经记录的进度。',
+  fillStoppedBeforeAttemptReason: '你手动停止了这次填报，报销系统没有被改动，可以修改后再去报销。',
+  fillStoppedReason: '你手动停止了填报。',
+  fillStoppedUnknownReason: '你手动停止了填报，写入结果不确定，请通过下方对账确认实际状态。',
+  reconcileStoppedNotice: '你手动停止了本次对账。对账只读，未改动报销系统，已保留此前对账记录。',
+} as const;
+
 // 任务作废（任务之外的生命周期操作，内核 abandon-task）：任何状态的任务都可以作废（ADR-0030，2026-09-20 决定），
 // 只有正在跑的那一下除外。作废是状态变更不是删除，任务从列表中移除，材料与记录保留在本机，
 // 它占用的发票可以在别的任务里使用；报销系统里已经产生的单据不会被撤销。
 export const ABANDON_TASK_COPY = {
-  // 唯一挡住作废的状态：这个任务的写入或对账正在跑。它会自己跑完，不需要别的动作来解除。
-  blockedReason: '正在写入报销系统或对账，等这一步跑完再作废。',
+  // 唯一挡住作废的状态：这个任务的写入或对账正在跑；可先进入任务页手动停止，或等它跑完。
+  blockedReason: '正在写入报销系统或对账，可先进入任务页停止，或等这一步跑完再作废。',
   notFound: '没有这个报销任务，列表可能已经变了。',
   dialogTitle: '作废这个报销任务？',
   dialogBody: '作废后任务从列表中移除，材料与记录保留在本机，它占用的发票可以在别的任务里使用。作废不能撤销。',
@@ -381,6 +402,7 @@ export const ACTION_NAMES = [
   'reparse-material',
   'set-home-city',
   'start-erp-write',
+  'cancel-erp-job',
   'reconcile',
   'hand-off',
   'refill',

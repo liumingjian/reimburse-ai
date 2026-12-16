@@ -980,6 +980,9 @@ export const ErpDetailActivitySchema = z.object({
 // idle 且 abortReason 有值：上一次去报销在写入前就停下了（报销系统没有被改动），可以直接再去报销。
 export const ErpSchema = z.object({
   status: z.enum(['idle', 'running', 'aborted', 'done']),
+  // Whether this task has already recorded any ERP 动作尝试 (ADR-0014, ADR-0046). Drives whether 手动停止 shows a
+  // danger confirmation and transitions to 对账 vs returning to 整单明细确认.
+  attempted: z.boolean(),
   steps: z.array(ErpStepSchema),
   currentStage: ErpProgressStageSchema.nullable(),
   progress: ErpProgressSchema.nullable(),
@@ -1088,6 +1091,8 @@ export type ErpCapture = z.infer<typeof ErpCaptureSchema>;
 
 export const ReconcileSchema = z.object({
   status: z.enum(['none', 'pending', 'waiting', 'handed_off']),
+  // Whether a read-only 对账 job is currently running (ADR-0046).
+  running: z.boolean(),
   bucket: ReconcileBucketSchema.nullable(),
   action: z.enum(RECONCILE_ACTIONS).nullable(),
   actionCode: z.enum(RECONCILE_ACTION_CODES).nullable(),

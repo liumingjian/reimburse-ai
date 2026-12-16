@@ -153,12 +153,14 @@ type Traits = {
   voids?: boolean;
   ownsFreeze?: boolean;
   takesLease?: 'before_ready' | 'after_ready';
+  cancelsJob?: boolean;
   ready?: (facts: TaskFacts, step: Step['kind'], erp: ErpVerdict | null) => Refusal | null;
 };
 
 const TASK_CLOSED: Refusal = { code: 'task_closed', message: ACTION_COPY.taskClosed };
 const ERP_STARTED: Refusal = { code: 'erp_started', message: ERP_ACTION_ERRORS.erpStarted };
 const ERP_NOT_READY: Refusal = { code: 'not_ready', message: ERP_ACTION_ERRORS.notReady };
+const ERP_NOT_RUNNING: Refusal = { code: 'erp_not_running', message: ERP_ACTION_ERRORS.notRunning };
 const NOT_RECONCILING: Refusal = { code: 'not_reconciling', message: ERP_ACTION_ERRORS.notReconciling };
 const NOT_ALLOWED: Refusal = { code: 'action_not_allowed', message: ERP_ACTION_ERRORS.notAllowed };
 export const ERP_IN_USE: Refusal = { code: ERP_IN_USE_CODE, message: ERP_ACTION_ERRORS.inUse };
@@ -221,6 +223,11 @@ const ACTIONS: Record<ActionName, Traits> = {
   submit_project_assignment: { ready: assigning },
   // 去报销 is taken from choose_action on a confirmed task; a task with an attempt already stopped at the freeze.
   start_erp_write: { takesLease: 'before_ready', ready: (facts, step) => (step === 'choose_action' && facts.confirmation === 'confirmed' ? null : ERP_NOT_READY) },
+  // 手动停止 (ADR-0046): admitted only while this task's 去报销 or 对账 job is running; takes no stepToken.
+  cancel_erp_job: {
+    cancelsJob: true,
+    ready: (facts) => (facts.erp?.phase === 'running' || !!facts.erp?.reconciling ? null : ERP_NOT_RUNNING),
+  },
   // 重新去报销 (ADR-0027) is an ERP action like 对账, so it passes the phase-unknown and freeze refusals 去报销 gets;
   // it earns that by the 对账 verdict offering it, which stands in for choose_action as the step it is taken from.
   // Nothing is re-confirmed: it rebuilds its plan from the same confirmation, and refuses as 去报销 does without one.
@@ -332,13 +339,13 @@ export function taskPolicy(facts: TaskFacts, erp: ErpVerdict | null): TaskPolicy
 // running job; the action's own precondition comes last, so it never masks the gate's reason. `task-policy.test.ts`
 // pins each precedence the HTTP API has always answered with.
 function admit(facts: TaskFacts, erp: ErpVerdict | null, step: Step['kind'], action: ActionName, token: string | null, request: Refusal | null): Admission {
-  const { job = false, erpAction = false, printOnly = false, voids = false, ownsFreeze = false, takesLease = null, ready } = ACTIONS[action];
+  const { job = false, erpAction = false, printOnly = false, voids = false, ownsFreeze = false, cancelsJob = false, takesLease = null, ready } = ACTIONS[action];
   if (token !== null && token !== stepToken(facts.taskId, facts.revision)) return 'stale';
   // A print adjustment outlives the ERP write: only a voided task and an imported legacy one (which has no
   // materials at all) are out of reach. Voiding reaches every task that is not voided already.
   const closed = printOnly ? facts.lifecycle === 'voided' || facts.origin === 'legacy' : voids ? facts.lifecycle === 'voided' : facts.lifecycle !== 'open';
   if (closed) return TASK_CLOSED;
-  if (!job) {
+  if (!job && !cancelsJob) {
     if (jobInFlight(facts)) return 'stale';
     if (!printOnly && !voids) {
       const phase = facts.erp?.phase;

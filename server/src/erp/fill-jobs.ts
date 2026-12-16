@@ -9,6 +9,7 @@
 // and hands them to whichever executor runs it, the paired 本地执行器 or the development CDP one.
 
 import { randomUUID } from 'node:crypto';
+import { MANUAL_STOP_CODE, MANUAL_STOP_COPY } from '@baox/contract';
 import { withProjectNames } from './project-names';
 import type { Db } from '../db/database';
 import type { ErpLease } from '../erp-lease';
@@ -67,12 +68,15 @@ export async function afterAttempts(tx: Db, jobId: string, event: ResultEvent): 
   if (event.status === 'drafted' || event.status === 'saved' || event.status === 'unknown') return event;
   const attempt = await tx.selectFrom('erp_attempt').select('attempt_id').where('job_id', '=', jobId).executeTakeFirst();
   if (!attempt) return event;
+  if (event.code === MANUAL_STOP_CODE) return { ...event, status: 'unknown', message: MANUAL_STOP_COPY.fillStoppedReason };
   const message = `已开始写入报销系统之后停止，写入结果不确定：${event.message ?? event.code ?? ''}`;
   return { ...event, status: 'unknown', message };
 }
 
 export const FILL_JOB_IDLE_TIMEOUT_MS = 15 * 60_000;
 export const RECONCILE_JOB_DEADLINE_MS = 5 * 60_000;
+// Manual stop (ADR-0046): bounded wait for the 本地执行器 to acknowledge and finish before server-side forced conclusion.
+export const MANUAL_STOP_WAIT_MS = 5_000;
 export const JOB_DEADLINE_CODE = 'erp_job_deadline';
 export const JOB_DEADLINE_COPY = {
   fill: '这次去报销连续 15 分钟没有进展，应用把它停下了。',
@@ -86,7 +90,12 @@ const JOB_CLOSED_MESSAGE = '这次任务已经结束，应用不再接受它的�
  * in-flight events have landed and its signal has been aborted; the caller then records the deadline result.
  */
 export async function withinDeadline(
-  { policy, schedule }: { policy: { kind: 'absolute'; timeoutMs: number } | { kind: 'idle'; timeoutMs: number; progressed: (event: ExecutorEvent) => boolean }; schedule: Schedule },
+  { policy, schedule, forceStop, abortSignal }: {
+    policy: { kind: 'absolute'; timeoutMs: number } | { kind: 'idle'; timeoutMs: number; progressed: (event: ExecutorEvent) => boolean };
+    schedule: Schedule;
+    forceStop?: Promise<void>;
+    abortSignal?: AbortSignal;
+  },
   emit: ExecutorChannel['emit'],
   execute: (channel: ExecutorChannel, signal: AbortSignal) => Promise<unknown>,
 ): Promise<boolean> {
@@ -96,13 +105,25 @@ export async function withinDeadline(
   let cancel = () => {};
   let generation = 0;
   let expire: () => void = () => {};
+  const onExternalAbort = () => {
+    if (!controller.signal.aborted) controller.abort(abortSignal?.reason);
+  };
+  if (abortSignal?.aborted) onExternalAbort();
+  else abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
   const overdue = new Promise<'overdue'>((resolve) => {
     expire = () => {
       closed = true;
       resolve('overdue');
-      controller.abort();
+      if (!controller.signal.aborted) controller.abort();
     };
   });
+  const forced = forceStop
+    ? forceStop.then(() => {
+      closed = true;
+      if (!controller.signal.aborted) controller.abort();
+      return 'overdue' as const;
+    })
+    : null;
   const arm = () => {
     cancel();
     const current = ++generation;
@@ -123,10 +144,14 @@ export async function withinDeadline(
   }) as ExecutorChannel['emit'];
   arm();
   try {
-    return (await Promise.race([execute({ emit: gated }, controller.signal), overdue])) === 'overdue';
+    const work = execute({ emit: gated }, controller.signal);
+    // Avoid unhandled rejection if the deadline or forced stop wins the race while the executor settles later.
+    work.catch(() => undefined);
+    return (await Promise.race([work, overdue, ...(forced ? [forced] : [])])) === 'overdue';
   } finally {
     closed = true;
     cancel();
+    abortSignal?.removeEventListener('abort', onExternalAbort);
     await Promise.allSettled([...inFlight]);
   }
 }
@@ -167,10 +192,61 @@ export async function ensureResult(db: Db, jobId: string, taskId: string, kind: 
 // service's call. `serverEnded`: the server, not the executor, gave the run its result (deadline, a throw, none at all).
 export type FillSettled = (run: FillRun, outcome: { serverEnded: boolean }) => Promise<unknown>;
 
-export function createFillJobs({ db, lease, execute, record, schedule = realTimer, idleTimeoutMs = FILL_JOB_IDLE_TIMEOUT_MS, onSettled, credentials = NO_CREDENTIALS }: { db: Db; lease: ErpLease; execute: FillExecutor; record: RecordFacts; schedule?: Schedule; idleTimeoutMs?: number; onSettled?: FillSettled; credentials?: JobCredentials }) {
-  const active = new Set<Promise<void>>();
+export type CancelNotifier = (jobId: string, kind: 'fill' | 'reconcile') => Promise<'sent' | 'offline' | 'ended'>;
 
-  async function drive({ jobId, accountId, taskId, trigger, frozen, maintenance }: FillRun): Promise<{ serverEnded: boolean }> {
+export type JobCancelHandle = {
+  forceStop: Promise<void>;
+  abortSignal: AbortSignal;
+  isManualStop: () => boolean;
+  cancel: (settled: Promise<unknown>) => Promise<void>;
+  dispose: () => void;
+};
+
+/**
+ * Shared cancellation control for fill and reconcile jobs (ADR-0046).
+ * Arms the 5-second forced-conclusion timer *before* awaiting `notifyCancel` so an unresponsive executor that never
+ * answers `erp.cancel` still settles cleanly on time.
+ */
+export function createJobCancellation({
+  jobId, kind, schedule, cancelWaitMs, notifyCancel,
+}: {
+  jobId: string;
+  kind: 'fill' | 'reconcile';
+  schedule: Schedule;
+  cancelWaitMs: number;
+  notifyCancel?: CancelNotifier;
+}): JobCancelHandle {
+  let manualStop = false;
+  let cancelForceTimer: () => void = () => {};
+  let triggerForceStop = () => {};
+  const forceStop = new Promise<void>((resolve) => { triggerForceStop = resolve; });
+  const abortController = new AbortController();
+  let cancelPromise: Promise<void> | null = null;
+  return {
+    forceStop,
+    abortSignal: abortController.signal,
+    isManualStop: () => manualStop,
+    cancel(settled) {
+      if (cancelPromise) return cancelPromise;
+      manualStop = true;
+      // Arm the bounded server-side forced conclusion immediately, independent of whether `erp.cancel` gets a reply.
+      cancelForceTimer = schedule(() => triggerForceStop(), cancelWaitMs);
+      if (notifyCancel) void notifyCancel(jobId, kind).catch(() => undefined);
+      else abortController.abort();
+      cancelPromise = settled.then(() => undefined, () => undefined);
+      return cancelPromise;
+    },
+    dispose() {
+      cancelForceTimer();
+    },
+  };
+}
+
+export function createFillJobs({ db, lease, execute, record, schedule = realTimer, idleTimeoutMs = FILL_JOB_IDLE_TIMEOUT_MS, cancelWaitMs = MANUAL_STOP_WAIT_MS, notifyCancel, onSettled, credentials = NO_CREDENTIALS }: { db: Db; lease: ErpLease; execute: FillExecutor; record: RecordFacts; schedule?: Schedule; idleTimeoutMs?: number; cancelWaitMs?: number; notifyCancel?: CancelNotifier; onSettled?: FillSettled; credentials?: JobCredentials }) {
+  const active = new Set<Promise<void>>();
+  const jobs = new Map<string, { cancel: () => Promise<void> }>();
+
+  async function drive({ jobId, accountId, taskId, trigger, frozen, maintenance }: FillRun, control: Pick<JobCancelHandle, 'forceStop' | 'abortSignal' | 'isManualStop'>): Promise<{ serverEnded: boolean }> {
     let serverEnded = false;
     const milestones = new Set<string>();
     const doneByStep = new Map<string, number>();
@@ -249,12 +325,24 @@ export function createFillJobs({ db, lease, execute, record, schedule = realTime
     // Typed through `as`: it is set inside the callback, where control flow would not see it.
     let answered = null as ResultEvent | null;
     try {
-      const overdue = await withinDeadline({ policy: { kind: 'idle', timeoutMs: idleTimeoutMs, progressed }, schedule }, channel.emit, async (gated, signal) => {
-        answered = await withCredentials(credentials, accountId, (used) => execute(frozen.plan, gated, { trigger, signal, credentials: used }));
-      });
+      const overdue = await withinDeadline(
+        { policy: { kind: 'idle', timeoutMs: idleTimeoutMs, progressed }, schedule, forceStop: control.forceStop, abortSignal: control.abortSignal },
+        channel.emit,
+        async (gated, signal) => {
+          answered = await withCredentials(credentials, accountId, (used) => execute(frozen.plan, gated, { trigger, signal, credentials: used }));
+        },
+      );
       if (overdue && !finished) {
         serverEnded = true;
-        await channel.emit({ type: 'result', status: 'aborted', code: JOB_DEADLINE_CODE, message: JOB_DEADLINE_COPY.fill, billNo: null, capture: null });
+        const manual = control.isManualStop();
+        await channel.emit({
+          type: 'result',
+          status: 'aborted',
+          code: manual ? MANUAL_STOP_CODE : JOB_DEADLINE_CODE,
+          message: manual ? MANUAL_STOP_COPY.fillStoppedReason : JOB_DEADLINE_COPY.fill,
+          billNo: null,
+          capture: null,
+        });
       } else if (!finished && isRefusal(answered)) {
         // Answered, never emitted: the 本地执行器 turns a job away (busy, no 凭据) in its answer alone. A refusal
         // claims nothing about ERP, so it is recorded with its own reason; `afterAttempts` still makes it 写入结果未知
@@ -264,10 +352,14 @@ export function createFillJobs({ db, lease, execute, record, schedule = realTime
     } catch (error) {
       if (!finished) {
         serverEnded = true;
-        // The executor itself failed: after an attempt the write result is unknown, before it nothing was written.
-        const attempted = (await db.selectFrom('erp_attempt').select('attempt_id').where('job_id', '=', jobId).executeTakeFirst()) !== undefined;
-        const message = error instanceof Error ? error.message : String(error);
-        await channel.emit({ type: 'result', status: attempted ? 'unknown' : 'aborted', code: 'executor_error', message, billNo: null, capture: null });
+        if (control.isManualStop()) {
+          await channel.emit({ type: 'result', status: 'aborted', code: MANUAL_STOP_CODE, message: MANUAL_STOP_COPY.fillStoppedReason, billNo: null, capture: null });
+        } else {
+          // The executor itself failed: after an attempt the write result is unknown, before it nothing was written.
+          const attempted = (await db.selectFrom('erp_attempt').select('attempt_id').where('job_id', '=', jobId).executeTakeFirst()) !== undefined;
+          const message = error instanceof Error ? error.message : String(error);
+          await channel.emit({ type: 'result', status: attempted ? 'unknown' : 'aborted', code: 'executor_error', message, billNo: null, capture: null });
+        }
       }
     } finally {
       lease.release(jobId);
@@ -280,17 +372,29 @@ export function createFillJobs({ db, lease, execute, record, schedule = realTime
       }
       maintenance?.release();
     }
-    return { serverEnded };
+    return { serverEnded: serverEnded || control.isManualStop() };
   }
 
   return {
     run(job: FillRun): void {
-      const running: Promise<void> = drive(job)
+      const control = createJobCancellation({ jobId: job.jobId, kind: 'fill', schedule, cancelWaitMs, ...(notifyCancel ? { notifyCancel } : {}) });
+      const settled = drive(job, control);
+      jobs.set(job.jobId, { cancel: () => control.cancel(settled) });
+      const running: Promise<void> = settled
         .then((outcome) => onSettled?.(job, outcome))
         .then(() => undefined)
         .catch((error: unknown) => console.error(`ERP job ${job.jobId} failed`, error))
-        .finally(() => active.delete(running));
+        .finally(() => {
+          control.dispose();
+          jobs.delete(job.jobId);
+          active.delete(running);
+        });
       active.add(running);
+    },
+
+    async cancel(jobId: string): Promise<void> {
+      const entry = jobs.get(jobId);
+      if (entry) await entry.cancel();
     },
 
     // Waits a moment for running jobs; a real ERP job can take minutes and simply ends with the process.

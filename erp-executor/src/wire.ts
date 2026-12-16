@@ -6,6 +6,7 @@
 //
 //   server -> 本地执行器  `erp.fill`       {plan, trigger}   answered with the job's `result` event
 //   server -> 本地执行器  `erp.reconcile`  {plan}            answered with the job's `result` event
+//   server -> 本地执行器  `erp.cancel`     {jobId}           manual stop (ADR-0046): answered with `{ accepted }`
 //   server -> executor   `erp.trySignIn`  {erpOrigin, credentials}  试登录: answered with a `TrySignInAnswer`
 //   本地执行器 -> server  `erp.event`      {jobId, event}    answered with what `ExecutorChannel.emit` resolves to
 //   本地执行器 -> server  `erp.detached`   {jobId}           the job lost its page: interrupts the job
@@ -26,7 +27,7 @@ import {
   type Approval, type ApprovedPreview, type AttemptAck, type ExecutorChannel, type ExecutorEvent, type FreshGate, type ReadbackVerdict, type ResultEvent,
 } from './protocol';
 
-export const EXECUTOR_METHODS = { fill: 'erp.fill', reconcile: 'erp.reconcile', trySignIn: 'erp.trySignIn', event: 'erp.event', detached: 'erp.detached', resume: 'erp.resume' } as const;
+export const EXECUTOR_METHODS = { fill: 'erp.fill', reconcile: 'erp.reconcile', cancel: 'erp.cancel', trySignIn: 'erp.trySignIn', event: 'erp.event', detached: 'erp.detached', resume: 'erp.resume' } as const;
 
 // Why the server refused a job request. `unknown_job` reads the same for a job that ended, one that never existed and
 // another account's; the other two tell an interrupted job's 本地执行器 what it must do next.
@@ -134,3 +135,7 @@ export const ResumeVerdictSchema = z.union([
 export type ResumeVerdict = z.infer<typeof ResumeVerdictSchema>;
 
 export const JobRefSchema = z.object({ jobId: z.string().min(1) });
+export const CancelRequestSchema = JobRefSchema;
+export type CancelRequest = z.infer<typeof CancelRequestSchema>;
+export const CancelAnswerSchema = z.object({ accepted: z.boolean() });
+export type CancelAnswer = z.infer<typeof CancelAnswerSchema>;

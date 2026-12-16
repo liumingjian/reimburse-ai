@@ -31,10 +31,12 @@ const RECONCILE_WRITES = { wait: 'reconcile', hand_off: 'hand_off', refill: 'ref
 export function allowedActionsOf(snapshot: TaskSnapshot): TaskAction[] {
   const { stage, step, erp, reconcile } = snapshot;
   if (stage === 'voided') return [];
-  // This task's own write or inventory is running: nothing but its own job moves it.
-  const running = erp.status === 'running' || snapshot.inventory.status === 'running';
+  // This task's own write, reconcile, or inventory is running: nothing but its own job (or 手动停止) moves it.
+  const erpRunning = erp.status === 'running' || reconcile.running;
+  const running = erpRunning || snapshot.inventory.status === 'running';
   const allowed = new Set<TaskAction>(STEP_ACTIONS[step.kind]);
-  if (step.kind === 'reconcile' || step.kind === 'hand_off') for (const code of reconcile.allowedActions) allowed.add(RECONCILE_WRITES[code]);
+  if (erpRunning) allowed.add('cancel_erp_job');
+  if (!reconcile.running && (step.kind === 'reconcile' || step.kind === 'hand_off')) for (const code of reconcile.allowedActions) allowed.add(RECONCILE_WRITES[code]);
   // A cross-task duplicate invoice stops the whole batch: no step, the way out is excluding that material.
   if (stage === 'inventory' && step.kind === 'none' && snapshot.blockers.length > 0) for (const action of CHANGES) allowed.add(action);
   if (!running && erp.status === 'idle' && snapshot.inventory.status === 'done' && snapshot.blockers.length === 0 && snapshot.confirmation.status !== 'confirmed') allowed.add('change_dining_evidence');

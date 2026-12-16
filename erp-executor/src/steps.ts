@@ -17,7 +17,7 @@ import { erpEntryOf } from './probe';
 import { DETAIL_COLUMN, RECEIPTS_COLUMN, pageUrl } from './reader';
 import { CLOSED_MS, CONFIRM_MS, REACH_MS, closeNewFormTabs, dialogsSnippet, dismissPoint, tabActions } from './tabs';
 
-export type WritePage = { session: CdpSession; children?: ChildTargets; pace?: Pace };
+export type WritePage = { session: CdpSession; children?: ChildTargets; pace?: Pace; signal?: AbortSignal };
 
 const paceOf = (page: WritePage) => page.pace ?? DEFAULT_PACE;
 const cap = (page: WritePage, ms: number) => Math.min(ms, paceOf(page).longMs);
@@ -190,10 +190,10 @@ async function reloadConsole(page: WritePage, signIn?: () => Promise<boolean>) {
   const { pollMs } = paceOf(page);
   const { origin } = new URL(await pageUrl(session));
   await session.send('Page.navigate', { url: erpEntryOf(origin) }).catch(() => null);
-  await sleep(paceOf(page).settleMs);
-  const landed = await waitFor(() => evalIn<string | null>(session, LANDED), Boolean, cap(page, CONSOLE_BACK_MS), pollMs);
+  await sleep(paceOf(page).settleMs, page.signal);
+  const landed = await waitFor(() => evalIn<string | null>(session, LANDED), Boolean, cap(page, CONSOLE_BACK_MS), pollMs, page.signal);
   if (landed === 'login' && signIn && (await signIn())) {
-    await waitFor(() => evalIn<string | null>(session, LANDED), (at) => at === 'console', cap(page, CONSOLE_BACK_MS), pollMs);
+    await waitFor(() => evalIn<string | null>(session, LANDED), (at) => at === 'console', cap(page, CONSOLE_BACK_MS), pollMs, page.signal);
   }
   await outwaitBlocker(page, session);
 }
@@ -201,7 +201,7 @@ async function reloadConsole(page: WritePage, signIn?: () => Promise<boolean>) {
 /** The piaozone invoice assistant (发票无忧助手) lives in a cross-origin iframe: its own CDP target. */
 async function assistantSession(page: WritePage, timeoutMs = 45_000): Promise<CdpSession> {
   page.children ??= await autoAttach(page.session);
-  const child = await page.children.waitFor((url) => url.includes('piaozone'), { timeout: cap(page, timeoutMs), interval: paceOf(page).pollMs });
+  const child = await page.children.waitFor((url) => url.includes('piaozone'), { timeout: cap(page, timeoutMs), interval: paceOf(page).pollMs, ...(page.signal ? { signal: page.signal } : {}) });
   if (!child) throw new ExecutorError('INVOICE_ASSISTANT_NOT_FOUND', '发票无忧助手没有建立 Chromium 页面连接');
   return child;
 }
@@ -371,7 +371,7 @@ export async function openInvoiceAssistant(page: WritePage, { timeoutMs = 90_000
   for (;;) {
     if (await opens()) {
       // A third of the budget even past the deadline: an assistant that came up late is given time to load.
-      const child = await page.children.waitFor((url) => url.includes('piaozone'), { timeout: budget / 3, interval: paceOf(page).pollMs });
+      const child = await page.children.waitFor((url) => url.includes('piaozone'), { timeout: budget / 3, interval: paceOf(page).pollMs, ...(page.signal ? { signal: page.signal } : {}) });
       if (child) break;
       blank += 1;
       if (Date.now() >= deadline) {
@@ -556,9 +556,9 @@ export async function openUploadView(page: WritePage, { timeoutMs = 210_000 }: {
   // `#root` stays empty for good, so the app sees a blank page with the right URL. Observed live 2026-09-19:
   // clicking immediately produced that blank view every time, and settling first produced the upload view every
   // time. The threshold is not knowable from outside, so this waits generously; `pace` keeps tests instant.
-  const entryReady = await waitFor(() => evalIn<boolean>(assistant, assistantEntryReady), Boolean, cap(page, 30_000), pace.pollMs);
+  const entryReady = await waitFor(() => evalIn<boolean>(assistant, assistantEntryReady), Boolean, cap(page, 30_000), pace.pollMs, page.signal);
   if (!entryReady) throw new ExecutorError('INVOICE_ASSISTANT_ENTRY_NOT_READY', '发票助手的入口页没有就绪');
-  await sleep(pace.settleMs * 8);
+  await sleep(pace.settleMs * 8, page.signal);
   // 电脑端选取, then the app sets the files itself (`put`): no employee ever picks a file,
   // and no OS file chooser is ever opened (the input is hidden, which neither route cares about).
   await clickPoint(page, assistant, computerPickerPoint, '发票助手的「电脑端选取」入口', { timeoutMs: 15_000 });
@@ -572,7 +572,7 @@ export async function openUploadView(page: WritePage, { timeoutMs = 210_000 }: {
   // the modal was up at ROW SELECTION, after the uploads, and the run died on it with the checkbox unreachable
   // (V-62). So this is now an early convenience, not the guarantee; `invoice-grid.ts` answers it at the moment it
   // actually blocks, which is the only moment that can be relied on. Not finding it here stays perfectly normal.
-  if (await dismissNotice(assistant)) await sleep(paceOf(page).settleMs);
+  if (await dismissNotice(assistant)) await sleep(paceOf(page).settleMs, page.signal);
   if ((await uploadState(assistant)).total > 0) {
     throw new ExecutorError('INVOICE_ASSISTANT_NOT_EMPTY', '发票助手中已有未归属的发票行，拒绝把它们混入当前任务');
   }

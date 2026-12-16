@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { SIGN_IN_TIMING, signInWith, type LoginLook, type SignInPorts } from './sign-in';
+import { MANUAL_STOP_CODE } from '@baox/contract';
+import { ManualStopError } from './pace';
+import { SIGN_IN_TIMING, signInWith, signOut, type LoginLook, type SignInPorts } from './sign-in';
 import type { Reach } from './hit';
 
 const reach: Reach = { x: 10, y: 10, inView: true, onTarget: true, cover: null };
@@ -126,5 +128,38 @@ describe('signing in to ERP', () => {
     const page = scriptedPage(blank, () => console_, () => loginPage());
     expect(await signInWith(page.ports)).toMatchObject({ ok: true, submitted: true });
     expect(page.log).toEqual(['reload', 'prefetch', 'submit 1']);
+  });
+
+  it('aborts immediately with ManualStopError when signal fires during login wait (ADR-0046)', async () => {
+    const controller = new AbortController();
+    const blank = loginPage({ verdict: 'unknown', form: false, dataCentreReady: false });
+    let looks = 0;
+    const ports: SignInPorts = {
+      look: async () => {
+        looks += 1;
+        if (looks === 2) controller.abort(new ManualStopError());
+        return blank;
+      },
+      submit: async () => true,
+      confirm: async () => {},
+      reload: async () => {},
+      prefetch: async () => {},
+      signal: controller.signal,
+    };
+    await expect(signInWith(ports, { ...SIGN_IN_TIMING, pollMs: 5_000 })).rejects.toMatchObject({ code: MANUAL_STOP_CODE });
+  });
+
+  it('passes waitMs through to signOut CDP evaluation timeout (ADR-0046)', async () => {
+    let seenTimeout: number | undefined;
+    const session = {
+      send: async (_method: string, _params?: Record<string, unknown>, options?: { timeout?: number }) => {
+        seenTimeout = options?.timeout;
+        return { result: { value: 200 } };
+      },
+      close: () => {},
+    };
+    const out = await signOut(session, { origin: 'http://erp.example.test', verify: false, waitMs: 3_000 });
+    expect(out).toEqual({ httpStatus: 200, verified: false });
+    expect(seenTimeout).toBe(3_000);
   });
 });

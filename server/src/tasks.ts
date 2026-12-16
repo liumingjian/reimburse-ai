@@ -34,6 +34,7 @@ import {
   type TaskSnapshot,
   type UploadRejectCode,
   EXECUTOR_OFFLINE_CODE,
+  MANUAL_STOP_CODE,
 } from '@baox/contract';
 import { sql } from 'kysely';
 import type { Db } from './db/database';
@@ -131,6 +132,8 @@ export type ParseWork = { runId: string; blobSha256: string; input: ParseInput; 
 // jobs run in an executor of the server's own (development, e2e, tests).
 export type ErpServiceOptions = {
   lease: ErpLease; config: ErpConfig; run: (job: FillRun) => void; reconcile: (job: ReconcileRun) => void;
+  // Manual stop (ADR-0046): sends cancel to the active fill or reconcile runner and awaits settlement.
+  cancel?: (jobId: string, kind: 'fill' | 'reconcile') => Promise<void>;
   executorPaired?: (tx: Db, accountId: string) => Promise<boolean>;
   executorReady?: (tx: Db, accountId: string) => Promise<Refusal | null>;
   // Acquired beside the durable job row, before the runner can start. This closes the admission race with a new job.
@@ -153,8 +156,9 @@ async function draftLookupOf(tx: Db, taskId: string, fillJobId: string, mark: st
 
 // 自动重新去报销 (ADR-0034): at most this many in a row, then the task waits for the employee as before.
 export const AUTO_RERUN_LIMIT = 2;
-// Results the server, not the executor, gave the job: the run may still hold the page, so nothing starts over on it.
-const EXECUTOR_MAY_STILL_RUN = new Set([JOB_DEADLINE_CODE, NO_RESULT_CODE, RECONNECT_EXPIRED_CODE, REOBSERVATION_MISMATCH_CODE, EXECUTOR_OFFLINE_CODE, EXECUTOR_CONNECTION_LOST_CODE]);
+// End codes that never trigger 自动重新去报销: server-side terminations where the executor may still hold the page,
+// plus explicit user 手动停止 (ADR-0046).
+const NO_AUTO_RERUN_CODES = new Set([JOB_DEADLINE_CODE, NO_RESULT_CODE, RECONNECT_EXPIRED_CODE, REOBSERVATION_MISMATCH_CODE, EXECUTOR_OFFLINE_CODE, EXECUTOR_CONNECTION_LOST_CODE, MANUAL_STOP_CODE]);
 
 export type ReparseOptions = {
   executor: ParseExecutor;
@@ -796,6 +800,25 @@ export function createTaskService(db: Db, dataDir: string, accountId: string, { 
       return startFillJob(taskId, token, 'start');
     },
 
+    // 手动停止 (ADR-0046): stops the running 去报销 or 对账 job of this task, waits for bounded settlement, and returns
+    // the fresh snapshot. Takes no stepToken so SSE progress ticks never reject a user-initiated stop as stale.
+    async cancelErpJob(taskId: string): Promise<TaskSnapshot> {
+      const task = await taskRow(db, taskId);
+      const loaded = await loadFacts(db, task);
+      const admission = taskPolicy(loaded.facts, loaded.erp).admit('cancel_erp_job', null);
+      if (admission !== 'ok') {
+        const current = await snapshot(taskId);
+        if (admission === 'stale') throw new StaleStepError(current);
+        throw new ActionRefusedError(admission, current);
+      }
+      const runningFill = loaded.erp.facts?.phase === 'running' ? loaded.erp.job : null;
+      const runningReconcile = !runningFill && loaded.erp.facts?.reconciling ? loaded.erp.reconcile : null;
+      if (runningFill && erp?.cancel) await erp.cancel(runningFill.job_id, 'fill');
+      else if (runningReconcile && erp?.cancel) await erp.cancel(runningReconcile.jobId, 'reconcile');
+      else throw new ActionRefusedError({ code: 'erp_not_running', message: ERP_ACTION_ERRORS.notRunning }, await snapshot(taskId));
+      return snapshot(taskId);
+    },
+
     // 重新去报销 (ADR-0027): the exit out of 未保存·已导入未写明细 while the ERP shows no 单据编号. A new fill job on the
     // same 报销任务, on a fresh 新增单 — never the old page instance (V-45) — which takes the account's ERP lease and
     // opens its own attempts. The 对账 job row keeps pointing at the fill job it read, and the new job row carries
@@ -819,7 +842,7 @@ export function createTaskService(db: Db, dataDir: string, accountId: string, { 
           const ended = loaded.erp.job;
           if (!ended || ended.job_id !== endedJobId || ended.kind !== 'fill') return NO_RERUN;
           const code = loaded.erp.result?.code ?? null;
-          if (code !== null && EXECUTOR_MAY_STILL_RUN.has(code)) return NO_RERUN;
+          if (code !== null && NO_AUTO_RERUN_CODES.has(code)) return NO_RERUN;
           if (rerunStopReason(loaded.erp.result, loaded.erp.frozen?.rerunOf?.failure)) return NO_RERUN;
           const last = await tx.selectFrom('erp_attempt').select('action').where('job_id', '=', endedJobId).orderBy(sql`rowid`, 'desc').executeTakeFirst();
           if (last?.action !== 'import' && last?.action !== 'fill') return NO_RERUN;

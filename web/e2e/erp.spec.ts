@@ -182,3 +182,23 @@ test('对账页直接打开：T2（已保存、逐行不一致 ⇒ 转人工）�
   await page.getByRole('link', { name: '进入对账' }).click();
   await expect(page.getByRole('heading', { name: '对账', exact: true })).toBeVisible();
 });
+
+test('手动停止（ADR-0046）：填写报销单运行中 1440 与 1100 下吸底栏「停止填报」在首屏可见，确认后回到整单明细确认', async ({ page }) => {
+  for (const [width, height] of [[1440, 900], [1100, 700]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(open('?seed=erp', '#/task/T1/erp'));
+    const stopBar = page.getByRole('region', { name: '停止填报' });
+    const stopButton = stopBar.getByRole('button', { name: '停止填报' });
+    await expect(stopButton).toBeVisible();
+    const box = await stopButton.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+  }
+  await page.getByRole('region', { name: '停止填报' }).getByRole('button', { name: '停止填报' }).click();
+  const dialog = page.getByRole('dialog', { name: '停止本次填报？' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '停止填报' }).click();
+  await expect(page).toHaveURL(/#\/task\/T1\/review$/);
+  await expect(page.getByTestId('erp-abort-reason')).toContainText('手动停止');
+});

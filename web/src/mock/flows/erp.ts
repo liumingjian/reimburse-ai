@@ -1,6 +1,6 @@
-import { ERP_ACTION_ERRORS, EXECUTOR_NOT_PAIRED_CODE, type ActionError, type AppAdapter, type TaskSnapshot } from '@baox/contract';
+import { ERP_ACTION_ERRORS, EXECUTOR_NOT_PAIRED_CODE, MANUAL_STOP_COPY, type ActionError, type AppAdapter, type TaskSnapshot } from '@baox/contract';
 import type { MockBus } from '../bus';
-import { ERP_STEP_INDEX, applyAbortAtHandover, applyErpDone, applyReadbackMismatch, applyReadbackStop, applyStopBeforeWrite, emptyReconcile, erpProgress, erpRunning, erpStageAt, erpSteps, handedOffBanner, idleErp } from '../fixtures/erp';
+import { ERP_STEP_INDEX, applyAbortAtHandover, applyErpDone, applyReadbackMismatch, applyReadbackStop, applyStopBeforeWrite, emptyReadback, emptyReconcile, erpProgress, erpRunning, erpStageAt, erpSteps, handedOffBanner, idleErp, unjudgedReconcile } from '../fixtures/erp';
 import { catalogMismatch } from '../fixtures/preparation';
 import { T1_DRAFT_NO } from '../fixtures/tasks';
 
@@ -12,7 +12,7 @@ import { T1_DRAFT_NO } from '../fixtures/tasks';
 
 const DEFAULT_ERP_STEP_MS = 300;
 
-export type ErpFlow = Pick<AppAdapter, 'startErpWrite' | 'reconcile' | 'handOff' | 'refill'>;
+export type ErpFlow = Pick<AppAdapter, 'startErpWrite' | 'cancelErpJob' | 'reconcile' | 'handOff' | 'refill'>;
 
 // The server's refusal of an action that needs the 本地执行器 when the account has none paired (task-policy.ts).
 const NOT_PAIRED: ActionError = { code: EXECUTOR_NOT_PAIRED_CODE, message: ERP_ACTION_ERRORS.notPaired, link: 'settings' };
@@ -69,6 +69,7 @@ export function createErpFlow(bus: MockBus, paired: () => boolean): ErpFlow {
     }
     current.erp.steps = erpSteps(index + 1, 'running');
     current.erp.currentStage = erpStageAt(index + 1);
+    current.erp.attempted = current.erp.attempted || index + 1 >= ERP_STEP_INDEX.receipt;
     current.erp.progress = erpProgress(index + 1, current.lines.length, 0);
     current.erp.externalWait = 'erp_response';
     current.erp.outcome = 'none';
@@ -109,12 +110,66 @@ export function createErpFlow(bus: MockBus, paired: () => boolean): ErpFlow {
         if (!paired()) return { error: NOT_PAIRED };
         const run = newRun(taskId);
         snapshot.stage = 'erp';
-        snapshot.erp = erpRunning(ERP_STEP_INDEX.chromium, snapshot.lines.length);
+        snapshot.erp = erpRunning(ERP_STEP_INDEX.chromium, snapshot.lines.length, false);
         snapshot.step = { kind: 'none', stepToken: `tok-${taskId}-erp-run-${run}` };
         snapshot.task.updatedAt = bus.now();
         setTimeout(() => finishErpStep(taskId, run, ERP_STEP_INDEX.chromium), erpStepMs);
         return snapshot;
       }),
+    // 手动停止（ADR-0046）：中止当前运行中的去报销或对账；不带 stepToken。
+    cancelErpJob: async (taskId) => {
+      const snapshot = bus.draft(taskId);
+      if (snapshot.stage === 'voided' || snapshot.reconcile.status === 'handed_off') {
+        return bus.fail('task_closed', '这个报销任务已经结束。');
+      }
+      if (snapshot.erp.status === 'running') {
+        erpRuns.delete(taskId);
+        snapshot.task.updatedAt = bus.now();
+        const active = Math.max(0, snapshot.erp.steps.findIndex((item) => item.status === 'running'));
+        if (!snapshot.erp.attempted) {
+          snapshot.erp = {
+            ...snapshot.erp,
+            status: 'idle',
+            steps: erpSteps(active, 'failed'),
+            externalWait: 'none',
+            outcome: 'none',
+            allowedActions: ['refresh'],
+            abortReason: MANUAL_STOP_COPY.fillStoppedBeforeAttemptReason,
+          };
+          snapshot.stage = 'actions';
+          snapshot.step = { kind: 'choose_action', stepToken: bus.rotateToken(`tok-${taskId}-actions`) };
+        } else {
+          snapshot.erp = {
+            ...snapshot.erp,
+            status: 'aborted',
+            steps: erpSteps(active, 'failed'),
+            externalWait: 'none',
+            outcome: 'none',
+            allowedActions: ['refresh'],
+            abortReason: MANUAL_STOP_COPY.fillStoppedUnknownReason,
+          };
+          snapshot.readback = emptyReadback();
+          snapshot.reconcile = unjudgedReconcile([MANUAL_STOP_COPY.fillStoppedReason]);
+          snapshot.stage = 'reconcile';
+          snapshot.step = { kind: 'reconcile', stepToken: bus.rotateToken(`tok-${taskId}-reconcile`) };
+        }
+        return bus.commit(snapshot);
+      }
+      if (snapshot.reconcile.running) {
+        snapshot.task.updatedAt = bus.now();
+        const allowedActions: TaskSnapshot['reconcile']['allowedActions'] =
+          snapshot.reconcile.allowedActions.length > 0 ? snapshot.reconcile.allowedActions : ['wait', 'hand_off'];
+        snapshot.reconcile = {
+          ...snapshot.reconcile,
+          running: false,
+          allowedActions,
+          banner: MANUAL_STOP_COPY.reconcileStoppedNotice,
+        };
+        snapshot.step = { kind: 'reconcile', stepToken: bus.rotateToken(`tok-${taskId}-reconcile`) };
+        return bus.commit(snapshot);
+      }
+      return bus.fail('erp_not_running', ERP_ACTION_ERRORS.notRunning);
+    },
     // 开始对账 / 重新对账（原地等待）：只读报销系统再判定一次，只在对账结果允许原地等待时接受。
     // readback-mismatch 下第一次对账读到员工保存过、逐行不一致的草稿 ⇒ 只能转人工；
     // 否则留在原地，结果写进横幅。读到填好没保存的单据也不算完成：没有暂存就没有交接（ADR-0037，服务端同此）。
@@ -143,7 +198,7 @@ export function createErpFlow(bus: MockBus, paired: () => boolean): ErpFlow {
         if (!paired()) return { error: NOT_PAIRED };
         const run = newRun(taskId);
         snapshot.stage = 'erp';
-        snapshot.erp = erpRunning(ERP_STEP_INDEX.chromium, snapshot.lines.length);
+        snapshot.erp = erpRunning(ERP_STEP_INDEX.chromium, snapshot.lines.length, true);
         snapshot.reconcile = emptyReconcile();
         snapshot.step = { kind: 'none', stepToken: `tok-${taskId}-erp-run-${run}` };
         snapshot.task.updatedAt = bus.now();

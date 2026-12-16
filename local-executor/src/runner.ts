@@ -11,17 +11,17 @@ import { readEmployeeProfile } from '@baox/erp-executor/employee-profile';
 // The 凭据 arrive with each request (the app hosts them) and live only as long as it: nothing here writes them down.
 // `erp.trySignIn` is the 试登录 after the employee saves them: sign in, sign out, close, and say how it went.
 
-import type { ErpBrowserMode } from '@baox/contract';
+import { MANUAL_STOP_CODE, MANUAL_STOP_COPY, type ErpBrowserMode } from '@baox/contract';
 import type { CdpSession } from '@baox/erp-executor/cdp';
 import { runFillJob, type BrowserPort } from '@baox/erp-executor/job';
-import { waitFor, type Pace } from '@baox/erp-executor/pace';
+import { ManualStopError, waitFor, type Pace } from '@baox/erp-executor/pace';
 import type { ChromiumPage } from '@baox/erp-executor/page';
 import { sameOrigin } from '@baox/erp-executor/probe';
 import { abortedResult, type BlobSource, type ExecutorChannel, type ExecutorEvent, type ResultEvent } from '@baox/erp-executor/protocol';
 import { runReconcileJob } from '@baox/erp-executor/reconcile-job';
 import { navigationScene } from '@baox/erp-executor/scene';
 import { signIn, signOut, type ErpCredentials, type SignInTiming } from '@baox/erp-executor/sign-in';
-import { EXECUTOR_METHODS, FillRequestSchema, ReconcileRequestSchema, TrySignInRequestSchema, type TrySignInAnswer, type WireRequest } from '@baox/erp-executor/wire';
+import { CancelRequestSchema, EXECUTOR_METHODS, FillRequestSchema, ReconcileRequestSchema, TrySignInRequestSchema, type CancelAnswer, type TrySignInAnswer, type WireRequest } from '@baox/erp-executor/wire';
 import { createJobLink, type AttachedPage, type ChannelWatch } from '@baox/channel/job-link';
 import { CHANNEL_CLOSED } from '@baox/channel/messages';
 import type { LocalBrowser } from './browser';
@@ -55,8 +55,11 @@ export const BUSY = { code: 'local_executor_busy', message: '这台电脑上的 
 // browser (QA 2026-10-19: 67 ms later). A sign-out and close takes seconds, so the next job waits that long for it.
 const CLOSING_WAIT_MS = 30_000;
 
+// Manual stop (ADR-0046) caps best-effort ERP sign-out to 3 s so a wedged ERP never blocks browser teardown.
+const CANCEL_SIGN_OUT_WAIT_MS = 3_000;
+
 /** One request at a time; `busy` says whether one is running, so the program is never replaced under a job. */
-export type LocalRunner = ((method: string, payload: unknown) => Promise<ResultEvent | TrySignInAnswer>) & { busy(): boolean };
+export type LocalRunner = ((method: string, payload: unknown) => Promise<ResultEvent | TrySignInAnswer | CancelAnswer>) & { busy(): boolean };
 
 export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
   const log = ports.log ?? (() => {});
@@ -65,13 +68,44 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
   // Set once the running job has given its result and is only leaving ERP; `idle` settles when `busy` clears.
   let closing = false;
   let idle: Promise<void> = Promise.resolve();
+  let activeJob: { jobId: string; cancelled: boolean; cancel: () => void } | null = null;
 
   // One job: its browser, its link, and the end that always signs out and closes.
-  async function inBrowser(jobId: string, erpOrigin: string, browserMode: ErpBrowserMode, credentials: ErpCredentials | undefined, run: (job: { channel: ExecutorChannel; localBrowser: LocalBrowser; credentials: ErpCredentials; browser: BrowserPort }) => Promise<ResultEvent>): Promise<ResultEvent> {
+  async function inBrowser(jobId: string, kind: 'fill' | 'reconcile', erpOrigin: string, browserMode: ErpBrowserMode, credentials: ErpCredentials | undefined, run: (job: { channel: ExecutorChannel; localBrowser: LocalBrowser; credentials: ErpCredentials; browser: BrowserPort; signal: AbortSignal }) => Promise<ResultEvent>): Promise<ResultEvent> {
     if (!credentials) return abortedResult(NO_CREDENTIALS.code, NO_CREDENTIALS.message);
-    const localBrowser = await ports.launch(erpOrigin, browserMode);
+    const stopMessage = kind === 'fill' ? MANUAL_STOP_COPY.fillStoppedReason : MANUAL_STOP_COPY.reconcileStoppedNotice;
+    const controller = new AbortController();
+    let link: ReturnType<typeof createJobLink> | null = null;
+    const jobHandle = {
+      jobId,
+      cancelled: false,
+      cancel() {
+        if (jobHandle.cancelled) return;
+        jobHandle.cancelled = true;
+        // Mark closing immediately so a follow-up 去报销 queues on `idle` instead of hitting `local_executor_busy` (ADR-0046).
+        closing = true;
+        log(`job ${jobId} cancelled by user`);
+        controller.abort(new ManualStopError());
+        link?.beginCancel();
+      },
+    };
+    activeJob = jobHandle;
+    let localBrowser: LocalBrowser;
+    try {
+      localBrowser = await ports.launch(erpOrigin, browserMode);
+    } catch (error) {
+      if (activeJob === jobHandle) activeJob = null;
+      throw error;
+    }
+    let started = false;
+    if (controller.signal.aborted) {
+      closing = true;
+      if (activeJob === jobHandle) activeJob = null;
+      await localBrowser.close().catch((error: unknown) => log(`closing the browser failed: ${String(error)}`));
+      return abortedResult(MANUAL_STOP_CODE, stopMessage);
+    }
     let current: AttachedPage | null = null;
-    const link = createJobLink({
+    link = createJobLink({
       jobId, erpOrigin, request: ports.request, channel: ports.connection,
       onInterrupted: ({ kind, reason }) => log(`job ${jobId} interrupted: ${kind} (${reason})`),
       // Only the channel can drop here: the browser is this process's own. The same page, never a new one.
@@ -83,8 +117,9 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
         return attached ? (current = { session: attached.session, targetId }) : null;
       },
     });
-    const unwatch = ports.connection.onClosed(() => link.interrupt({ kind: 'channel_closed', reason: CHANNEL_CLOSED.message }));
+    const unwatch = ports.connection.onClosed(() => link?.interrupt({ kind: 'channel_closed', reason: CHANNEL_CLOSED.message }));
     try {
+      started = true;
       // The browser port as the job sees it: every session it attaches goes through the link, and the last one is
       // the page a reconnect goes back to.
       const browser: BrowserPort = {
@@ -92,27 +127,30 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
         async attach(page: ChromiumPage) {
           const attached = await localBrowser.browser.attach(page);
           current = { session: attached.session, targetId: String(attached.cdpTargetId) };
-          return { ...attached, session: link.adopt(current) };
+          return { ...attached, session: link!.adopt(current) };
         },
       };
       // A result sent is the job's end as the app sees it: from here on it is only leaving ERP.
       const channel = {
         emit: ((event: ExecutorEvent) => {
           if (event.type === 'result') closing = true;
-          return (link.channel.emit as (event: ExecutorEvent) => Promise<unknown>)(event);
+          return (link!.channel.emit as (event: ExecutorEvent) => Promise<unknown>)(event);
         }) as ExecutorChannel['emit'],
       };
-      const result = await run({ channel, localBrowser, credentials, browser });
-      if (result.status === 'aborted' && NAVIGATION_STOPS.has(result.code ?? '')) await describe(localBrowser, erpOrigin, jobId);
+      const result = await run({ channel, localBrowser, credentials, browser, signal: controller.signal });
+      if (!jobHandle.cancelled && result.status === 'aborted' && NAVIGATION_STOPS.has(result.code ?? '')) await describe(localBrowser, erpOrigin, jobId);
       return result;
     } catch (error) {
       const own = link.ownResult();
       if (own) return own;
+      if (jobHandle.cancelled) return abortedResult(MANUAL_STOP_CODE, stopMessage);
       throw error;
     } finally {
+      closing = true;
+      if (activeJob === jobHandle) activeJob = null;
       unwatch();
       link.close();
-      await leave(localBrowser, erpOrigin);
+      await leave(localBrowser, erpOrigin, { signOutWaitMs: jobHandle.cancelled ? CANCEL_SIGN_OUT_WAIT_MS : 30_000, skipSignOut: jobHandle.cancelled && !started });
     }
   }
 
@@ -129,23 +167,37 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
   }
 
   // Sign out on the ERP page, then close. Neither may stop the other, and neither changes the job's result.
-  async function leave(localBrowser: LocalBrowser, erpOrigin: string) {
-    try {
-      const page = (await localBrowser.browser.listPages()).find((p) => sameOrigin(p.url, erpOrigin));
-      if (page) {
-        const { session } = await localBrowser.browser.attach(page);
-        const out = await signOut(session, { origin: erpOrigin, verify: false });
-        log(`signed out (HTTP ${out.httpStatus ?? 'none'})`);
-        session.close();
-      }
-    } catch (error) {
-      log(`sign-out failed: ${(error as Error)?.message ?? String(error)}`);
+  // Bounded end-to-end by `signOutWaitMs` (including `listPages` and `attach`) so a wedged browser never blocks cancel teardown.
+  async function leave(localBrowser: LocalBrowser, erpOrigin: string, { signOutWaitMs = 30_000, skipSignOut = false } = {}) {
+    if (!skipSignOut) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const attempt = (async () => {
+        try {
+          const page = (await localBrowser.browser.listPages()).find((p) => sameOrigin(p.url, erpOrigin));
+          if (page) {
+            const { session } = await localBrowser.browser.attach(page);
+            try {
+              const out = await signOut(session, { origin: erpOrigin, verify: false, waitMs: signOutWaitMs });
+              log(`signed out (HTTP ${out.httpStatus ?? 'none'})`);
+            } finally {
+              session.close();
+            }
+          }
+        } catch (error) {
+          log(`sign-out failed: ${(error as Error)?.message ?? String(error)}`);
+        }
+      })();
+      await Promise.race([
+        attempt,
+        new Promise<void>((resolve) => { timer = setTimeout(() => { log(`sign-out timed out after ${signOutWaitMs} ms`); resolve(); }, signOutWaitMs); }),
+      ]);
+      clearTimeout(timer);
     }
     await localBrowser.close().catch((error: unknown) => log(`closing the browser failed: ${String(error)}`));
   }
 
-  const signInPort = (erpOrigin: string, credentials: ErpCredentials) => async (session: CdpSession) => {
-    const outcome = await signIn(session, { origin: erpOrigin, credentials, ...(ports.signInTiming ? { timing: ports.signInTiming } : {}) });
+  const signInPort = (erpOrigin: string, credentials: ErpCredentials, signal?: AbortSignal) => async (session: CdpSession) => {
+    const outcome = await signIn(session, { origin: erpOrigin, credentials, ...(ports.signInTiming ? { timing: ports.signInTiming } : {}), ...(signal ? { signal } : {}) });
     log(outcome.ok ? `signed in (${outcome.ms} ms)` : `sign-in failed: ${outcome.code}`);
     return outcome.ok ? { ok: true as const, submitted: outcome.submitted } : { ok: false as const, code: outcome.code, message: outcome.message };
   };
@@ -173,7 +225,15 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
     }
   }
 
-  const handle = async (method: string, payload: unknown): Promise<ResultEvent | TrySignInAnswer> => {
+  const handle = async (method: string, payload: unknown): Promise<ResultEvent | TrySignInAnswer | CancelAnswer> => {
+    if (method === EXECUTOR_METHODS.cancel) {
+      const { jobId } = CancelRequestSchema.parse(payload);
+      if (activeJob && activeJob.jobId === jobId) {
+        activeJob.cancel();
+        return { accepted: true };
+      }
+      return { accepted: false };
+    }
     if (method !== EXECUTOR_METHODS.fill && method !== EXECUTOR_METHODS.reconcile && method !== EXECUTOR_METHODS.trySignIn) throw new Error(`baox 本地执行器不认识 ${method}。`);
     const request = method === EXECUTOR_METHODS.trySignIn
       ? { method: EXECUTOR_METHODS.trySignIn, payload: TrySignInRequestSchema.parse(payload) }
@@ -200,10 +260,10 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
       if (request.method === EXECUTOR_METHODS.fill) {
         const { plan, credentials } = request.payload;
         log(`fill ${plan.jobId} for task ${plan.taskId}`);
-        return await inBrowser(plan.jobId, plan.erpOrigin, browserMode, credentials, ({ channel, credentials, browser }) =>
+        return await inBrowser(plan.jobId, 'fill', plan.erpOrigin, browserMode, credentials, ({ channel, credentials, browser, signal }) =>
           runFillJob(plan, {
-            browser, blobs: ports.blobs, channel, probeWaitMs: 30_000,
-            signIn: signInPort(plan.erpOrigin, credentials),
+            browser, blobs: ports.blobs, channel, probeWaitMs: 30_000, signal,
+            signIn: signInPort(plan.erpOrigin, credentials, signal),
             ...(ports.stagingRoot ? { stagingRoot: ports.stagingRoot } : {}),
             ...(ports.pace ? { pace: ports.pace } : {}),
           }));
@@ -211,9 +271,9 @@ export function createLocalRunner(ports: LocalRunnerPorts): LocalRunner {
       const { plan, credentials } = request.payload;
       log(`reconcile ${plan.jobId} for task ${plan.taskId}`);
       // The form a fill left behind closed with its browser: what is read now is a fresh console after sign-in.
-      return await inBrowser(plan.jobId, plan.erpOrigin, browserMode, credentials, ({ channel, credentials, browser }) =>
+      return await inBrowser(plan.jobId, 'reconcile', plan.erpOrigin, browserMode, credentials, ({ channel, credentials, browser, signal }) =>
         runReconcileJob(plan, {
-          browser, channel, signIn: signInPort(plan.erpOrigin, credentials),
+          browser, channel, signal, signIn: signInPort(plan.erpOrigin, credentials, signal),
           ...(ports.pace ? { pace: ports.pace } : {}),
         }));
     } finally {

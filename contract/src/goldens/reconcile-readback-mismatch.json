@@ -520,6 +520,7 @@
   },
   "erp": {
     "status": "aborted",
+    "attempted": true,
     "steps": [
       {
         "key": "chromium",
@@ -603,6 +604,7 @@
     "rows": [],
     "capture": null,
     "status": "pending",
+    "running": false,
     "bucket": null,
     "action": null,
     "actionCode": null,

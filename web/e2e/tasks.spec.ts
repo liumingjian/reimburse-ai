@@ -184,7 +184,7 @@ test('1440：任务表不横向滚动，固定列没有分隔线；disabled aban
   const blocked = page.getByRole('row', { name: /2026-08 上海出差（产品评审）/ });
   await expect(blocked.getByRole('button', { name: '作废' })).toBeDisabled();
   await blocked.getByLabel('无法作废的原因').focus();
-  await expect(page.getByRole('tooltip')).toContainText('正在写入报销系统或对账，等这一步跑完再作废。');
+  await expect(page.getByRole('tooltip')).toContainText('正在写入报销系统或对账，可先进入任务页停止，或等这一步跑完再作废。');
   const tooltip = page.getByRole('tooltip');
   const unobscured = await tooltip.evaluate((element) => {
     const content = element.querySelector('.cds--popover-content') ?? element;

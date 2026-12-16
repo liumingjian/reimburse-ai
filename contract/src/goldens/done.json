@@ -520,6 +520,7 @@
   },
   "erp": {
     "status": "done",
+    "attempted": true,
     "steps": [
       {
         "key": "chromium",
@@ -666,6 +667,7 @@
   },
   "reconcile": {
     "status": "none",
+    "running": false,
     "bucket": null,
     "action": null,
     "actionCode": null,

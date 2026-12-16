@@ -186,7 +186,7 @@ describe('taskPolicy: allowed actions by ERP phase', () => {
   const unknown = { ...confirmed, erp: job('unknown') };
   it.each<[string, Partial<TaskFacts>, Partial<ErpRecord>, TaskAction[]]>([
     ['confirmed, no job yet: 去报销 and every change before it', confirmed, {}, beforeErp],
-    ['a fill job running: nothing, not even 作废', { ...confirmed, erp: job('running') }, {}, []],
+    ['a fill job running: only 手动停止, not even 作废', { ...confirmed, erp: job('running') }, {}, ['cancel_erp_job']],
     ['aborted before any attempt: as before 去报销', { ...confirmed, erp: job('aborted') }, {}, beforeErp],
     ['an attempt without a write result: frozen, print and 作废 remain', { ...confirmed, erp: job('aborted') }, { attempted: true }, ['print', 'summary', 'void_task']],
     ['a catalog mismatch: reassign, no 去报销 until resubmitted', { ...confirmed, erp: job('catalog_mismatch', { reassign: true }) }, {}, beforeErp.filter((action) => action !== 'start_erp_write')],
@@ -200,7 +200,7 @@ describe('taskPolicy: allowed actions by ERP phase', () => {
     ['after 暂存, not looked up yet: 开始对账 or 转人工, never 重新去报销', { ...confirmed, erp: job('unknown', { drafting: true }) }, { attempted: true }, ['reconcile', 'hand_off', 'print', 'summary', 'void_task']],
     ['after 暂存, the lookup got no answer: 重新对账 or 转人工', { ...confirmed, erp: job('unknown', { drafting: true }) }, { attempted: true, ...judged('未知', '原地等待', { draft: { outcome: 'unread', draftId: null, found: 0 } }) }, ['reconcile', 'hand_off', 'print', 'summary', 'void_task']],
     ['after 暂存, no draft found: only 转人工, not 重新去报销 even with no form', { ...confirmed, erp: job('unknown', { drafting: true }) }, { attempted: true, ...judged('未知', '转人工', { noForm: true, draft: { outcome: 'none', draftId: null, found: 0 } }) }, ['hand_off', 'print', 'summary', 'void_task']],
-    ['a 对账 job running: nothing, not even 作废', { ...confirmed, erp: job('unknown', { reconciling: true }) }, { attempted: true }, []],
+    ['a 对账 job running: only 手动停止, not even 作废', { ...confirmed, erp: job('unknown', { reconciling: true }) }, { attempted: true }, ['cancel_erp_job']],
     ['ERP 草稿已交接: print and 作废', { ...confirmed, erp: job('drafted', { drafting: true }) }, { attempted: true }, ['print', 'summary', 'void_task']],
     ['a saved draft: print and 作废', { ...confirmed, erp: job('saved') }, { attempted: true }, ['print', 'summary', 'void_task']],
     ['转人工: print and 作废', { ...confirmed, lifecycle: 'handed_off', erp: job('unknown') }, { attempted: true }, ['print', 'summary', 'void_task']],
@@ -219,6 +219,10 @@ describe('taskPolicy: ERP actions refused by phase and verdict', () => {
   const unknown = { ...confirmed, erp: job('unknown') };
   it.each<[string, Partial<TaskFacts>, Partial<ErpRecord>, TaskAction, Admission]>([
     ['去报销 before the confirmation', submitted, {}, 'start_erp_write', { code: 'not_ready', message: ERP_ACTION_ERRORS.notReady }],
+    ['手动停止 when no ERP job is running', confirmed, {}, 'cancel_erp_job', { code: 'erp_not_running', message: ERP_ACTION_ERRORS.notRunning }],
+    ['手动停止 when ERP write is unknown but 对账 is not running', unknown, { attempted: true }, 'cancel_erp_job', { code: 'erp_not_running', message: ERP_ACTION_ERRORS.notRunning }],
+    ['手动停止 while a fill job is running', { ...confirmed, erp: job('running') }, {}, 'cancel_erp_job', 'ok'],
+    ['手动停止 while a 对账 job is running', { ...confirmed, erp: job('unknown', { reconciling: true }) }, { attempted: true }, 'cancel_erp_job', 'ok'],
     ['对账 on a task whose write result is known', { ...confirmed, erp: job('aborted') }, {}, 'reconcile', { code: 'not_reconciling', message: ERP_ACTION_ERRORS.notReconciling }],
     ['转人工 on a task whose write result is known', { ...confirmed, erp: job('aborted') }, {}, 'hand_off', { code: 'not_reconciling', message: ERP_ACTION_ERRORS.notReconciling }],
     ['重新去报销 on a task whose write result is known', confirmed, {}, 'refill', { code: 'not_reconciling', message: ERP_ACTION_ERRORS.notReconciling }],

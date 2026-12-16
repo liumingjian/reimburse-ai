@@ -9,19 +9,20 @@
 // (write result unknown) and goes to reconcile, never to replay. The executor never judges read-backs: it sends
 // them as `readback` and acts on the server's verdict.
 
+import { MANUAL_STOP_CODE, MANUAL_STOP_COPY } from '@baox/contract';
 import {
   FillPlanSchema, filledRows, markedPurpose, type Approval, type ApprovedPreview, type BlobSource, type Compatibility, type ErpAccount,
   type ExecutorChannel, type Mutation, type Preconditions, type ReadbackStage, type ResultEvent, type ResultStatus, type FreshGate,
   type Step, type StepProgress, type DetailActivity,
 } from './protocol';
-import { evalIn, type CdpSession } from './cdp';
+import { evalIn, withAbortSignal, type CdpSession } from './cdp';
 import { checkCatalog } from './catalog';
 import { ExecutorError, type ChromiumPage } from './page';
 import { compareDraft, findDrafts, pressDraft, viewDraft, waitDrafted } from './draft';
 import { MONEY_RETYPE_MS, MONEY_SETTLE_MS, fillApprovedPreview, handOverApprovedPreview, type CurrentReadings } from './draft-flow';
 import { leaveEdit, selectOption, writeCell, writeHeader } from './erpform';
 import { checkRerun, RECEIPT_INVOICE_NO, rerunRefusal } from './occupancy';
-import { DEFAULT_PACE, waitFor, type Pace } from './pace';
+import { DEFAULT_PACE, throwIfAborted, waitFor, type Pace } from './pace';
 import { COMPATIBILITY_SNIPPET, probeIdentity, sameOrigin } from './probe';
 import { pageUrl, protocolReadings, readForm, type FormReadings } from './reader';
 import {
@@ -55,6 +56,8 @@ export type ExecutorPorts = {
   /** The 费用报销单 field an 自动重新去报销 asks ERP about (`occupancy.ts`); null stops every re-run as unanswered. */
   occupancyField?: string | null;
   newId?: () => string;
+  /** Aborts the job on 手动停止 (ADR-0046). */
+  signal?: AbortSignal;
 };
 
 class DriftError extends ExecutorError {
@@ -87,22 +90,34 @@ export async function runFillJob(rawPlan: unknown, ports: ExecutorPorts): Promis
   let completedRows = 0;
   let currentStep: Parameters<typeof step>[0] | null = null;
 
+  const signal = ports.signal;
+
   async function step(name: Step, status: 'running' | 'done' | 'failed', progress?: StepProgress) {
+    if (status !== 'failed') throwIfAborted(signal);
     currentStep = status === 'running' ? name : null;
     await channel.emit({ type: 'step', step: name, status, ...(progress ? { progress } : {}) });
   }
 
   async function finish(status: ResultStatus, code: string | null, message: string | null, billNo: string | null = null, draftId: string | null = null): Promise<ResultEvent> {
-    if (currentStep && status !== 'drafted') await step(currentStep, 'failed');
-    const capture = status === 'aborted' || status === 'unknown' ? (write ? await captureErpError(write) : null) : null;
+    const manualStop = code === MANUAL_STOP_CODE || Boolean(signal?.aborted);
+    if (currentStep && status !== 'drafted') {
+      if (manualStop) await step(currentStep, 'failed').catch(() => {});
+      else await step(currentStep, 'failed');
+    }
+    const capture = !manualStop && (status === 'aborted' || status === 'unknown') ? (write ? await captureErpError(write) : null) : null;
     const event: ResultEvent = { type: 'result', status, code, message, billNo, capture, ...(currentActivity ? { context: currentActivity } : {}), ...(draftId ? { draftId } : {}) };
-    await channel.emit(event);
+    if (manualStop) await channel.emit(event).catch(() => {});
+    else await channel.emit(event);
     return event;
   }
 
   const attach = async (page: ChromiumPage) => {
+    throwIfAborted(signal);
     const key = String(page.cdpTargetId ?? page.url);
-    if (!attached.has(key)) attached.set(key, await browser.attach(page));
+    if (!attached.has(key)) {
+      const bound = await browser.attach(page);
+      attached.set(key, { ...bound, session: withAbortSignal(bound.session, signal) });
+    }
     return attached.get(key)!;
   };
 
@@ -118,7 +133,8 @@ export async function runFillJob(rawPlan: unknown, ports: ExecutorPorts): Promis
     const probeLogin = (tabs: ChromiumPage[]) => probeIdentity({
       origin: plan.erpOrigin, waitMs: ports.probeWaitMs ?? 30_000, pollMs: pace.pollMs, transport: 'chromium-cdp',
       listTabs: async () => tabs,
-      evaluate: async (page, expression) => evalIn((await attach(page as ChromiumPage)).session, expression, { timeout: 10_000 }),
+      evaluate: async (page, expression) => evalIn((await attach(page as ChromiumPage)).session, expression, { timeout: 10_000, ...(signal ? { signal } : {}) }),
+      ...(signal ? { signal } : {}),
     });
     let probe = await probeLogin(pages);
     // A page that is neither console nor login is given to the sign-in too, which loads the entry page again while
@@ -136,7 +152,7 @@ export async function runFillJob(rawPlan: unknown, ports: ExecutorPorts): Promis
     erpAccount = probe.identity;
     const page = await attach(probe.page as ChromiumPage);
     const session = page.session;
-    write = { session, pace };
+    write = { session, pace, ...(signal ? { signal } : {}) };
     const targetId = String(page.cdpTargetId ?? '');
     await step('login', 'done');
 
@@ -367,6 +383,9 @@ export async function runFillJob(rawPlan: unknown, ports: ExecutorPorts): Promis
     // ERP 草稿已交接: found by its marker, read back by its 内码; it has no 单据编号 until the employee saves it.
     return await finish('drafted', null, null, null, draft.id);
   } catch (error: any) {
+    if (signal?.aborted || error?.code === MANUAL_STOP_CODE) {
+      return await finish(attempted ? 'unknown' : 'aborted', MANUAL_STOP_CODE, MANUAL_STOP_COPY.fillStoppedReason);
+    }
     return await finish(attempted ? 'unknown' : 'aborted', error?.code ?? 'executor_error', error?.message ?? String(error));
   } finally {
     if (staged) await staged.discard();

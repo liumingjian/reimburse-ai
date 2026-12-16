@@ -4,7 +4,9 @@
 // One connection carries many commands: Kingdee (金蝶) controls only accept real input events, so
 // "read an element's position -> click there -> read it back" must run on one session.
 
-export type CdpSendOptions = { timeout?: number; sessionId?: string | null };
+import { abortError, sleep, throwIfAborted } from './pace';
+
+export type CdpSendOptions = { timeout?: number; sessionId?: string | null; signal?: AbortSignal };
 export type CdpListener = (params: Record<string, unknown>, sessionId: string | null) => void;
 
 /** The seam every ERP primitive talks through. The fake ERP implements the same shape. */
@@ -25,7 +27,7 @@ export async function targets(port: number): Promise<CdpTarget[]> {
 
 export async function connect(wsUrl: string, { timeout = 10_000 } = {}): Promise<CdpSession> {
   const ws = new WebSocket(wsUrl);
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup: () => void }>();
   const listeners = new Map<string, Set<CdpListener>>();
   let seq = 0;
   let closed: Error | null = null;
@@ -42,12 +44,16 @@ export async function connect(wsUrl: string, { timeout = 10_000 } = {}): Promise
     const waiting = pending.get(message.id);
     if (!waiting) return;
     pending.delete(message.id);
+    waiting.cleanup();
     if (message.error) waiting.reject(new Error(message.error.message));
     else waiting.resolve(message.result);
   });
   const die = (error: Error) => {
     closed = error;
-    for (const [, waiting] of pending) waiting.reject(error);
+    for (const [, waiting] of pending) {
+      waiting.cleanup();
+      waiting.reject(error);
+    }
     pending.clear();
   };
   ws.addEventListener('close', () => die(new Error('CDP 连接已关闭')));
@@ -60,12 +66,31 @@ export async function connect(wsUrl: string, { timeout = 10_000 } = {}): Promise
   });
 
   return {
-    send(method, params = {}, { timeout: t = timeout, sessionId = null } = {}) {
+    send(method, params = {}, { timeout: t = timeout, sessionId = null, signal } = {}) {
+      if (signal?.aborted) return Promise.reject(abortError(signal));
       if (closed) return Promise.reject(closed);
       const id = ++seq;
       const promise = new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        setTimeout(() => { if (pending.delete(id)) reject(new Error(`CDP ${method} 超时`)); }, t);
+        const onAbort = () => {
+          const entry = pending.get(id);
+          if (!entry) return;
+          pending.delete(id);
+          entry.cleanup();
+          reject(abortError(signal));
+        };
+        const timer = setTimeout(() => {
+          const entry = pending.get(id);
+          if (!entry) return;
+          pending.delete(id);
+          entry.cleanup();
+          reject(new Error(`CDP ${method} 超时`));
+        }, t);
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        pending.set(id, { resolve, reject, cleanup });
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
       ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
       return promise;
@@ -81,9 +106,31 @@ export async function connect(wsUrl: string, { timeout = 10_000 } = {}): Promise
 
 type EvaluateResult = { result?: { value?: unknown }; exceptionDetails?: { exception?: { description?: string } } };
 
+/** Wrap any CDP session (real or fake) so every command aborts immediately when `signal` fires. */
+export function withAbortSignal(session: CdpSession, signal?: AbortSignal): CdpSession {
+  if (!signal) return session;
+  return {
+    send(method, params, options) {
+      const effective = options?.signal ?? signal;
+      if (effective.aborted) return Promise.reject(abortError(effective));
+      const pending = session.send(method, params, { ...options, signal: effective });
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(abortError(effective));
+        effective.addEventListener('abort', onAbort, { once: true });
+        pending.then(
+          (value) => { effective.removeEventListener('abort', onAbort); resolve(value); },
+          (error) => { effective.removeEventListener('abort', onAbort); reject(error); },
+        );
+      });
+    },
+    ...(session.on ? { on: (method: string, listener: CdpListener) => session.on!(method, listener) } : {}),
+    close: () => session.close(),
+  };
+}
+
 /** Evaluate an expression in the page. The only entry for every read-only probe. */
-export async function evalIn<T = any>(session: CdpSession, expression: string, { timeout = 10_000 } = {}): Promise<T> {
-  const result = (await session.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, { timeout })) as EvaluateResult;
+export async function evalIn<T = any>(session: CdpSession, expression: string, { timeout = 10_000, signal }: { timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
+  const result = (await session.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, { timeout, ...(signal ? { signal } : {}) })) as EvaluateResult;
   if (result?.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || '页面内求值抛出异常');
   return result?.result?.value as T;
 }
@@ -116,7 +163,7 @@ export async function enableFocusEmulation(session: CdpSession): Promise<{ ok: b
 /** A child session on a cross-origin iframe target (the piaozone invoice assistant, 发票无忧助手). */
 export type ChildTargets = {
   list(): Array<Record<string, unknown>>;
-  waitFor(match: (url: string) => boolean, options?: { timeout?: number; interval?: number }): Promise<CdpSession | null>;
+  waitFor(match: (url: string) => boolean, options?: { timeout?: number; interval?: number; signal?: AbortSignal }): Promise<CdpSession | null>;
 };
 
 /**
@@ -148,16 +195,22 @@ export async function autoAttach(session: CdpSession): Promise<ChildTargets> {
 
   return {
     list: () => [...children.values()].map((child) => child.info),
-    async waitFor(match, { timeout = 30_000, interval = 500 } = {}) {
+    async waitFor(match, { timeout = 30_000, interval = 500, signal } = {}) {
       const until = Date.now() + timeout;
       do {
+        throwIfAborted(signal);
         for (const child of [...children.values()]) {
+          throwIfAborted(signal);
           const childSession = sub(child.sessionId);
           let url = String(child.info.url ?? '');
           try {
-            const r = await childSession.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true });
+            const r = await childSession.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, signal ? { signal } : undefined);
             url = r?.result?.value || url;
-          } catch { children.delete(String(child.info.targetId)); continue; }
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            children.delete(String(child.info.targetId));
+            continue;
+          }
           if (match(url)) {
             // Once per child target. Best-effort here: a frame target that does not implement Emulation must not
             // kill the assistant path, and the parent page's emulation may already cover its frame tree. The page
@@ -169,7 +222,7 @@ export async function autoAttach(session: CdpSession): Promise<ChildTargets> {
             return childSession;
           }
         }
-        await new Promise((resolve) => setTimeout(resolve, interval));
+        await sleep(interval, signal);
       } while (Date.now() < until);
       return null;
     },

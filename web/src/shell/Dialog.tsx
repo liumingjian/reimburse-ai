@@ -51,9 +51,9 @@ export function ConfirmDialog({
       danger={danger}
       size={wide ? 'lg' : 'sm'}
       aria-label={title}
-      preventCloseOnClickOutside={false}
+      preventCloseOnClickOutside={busy}
       selectorsFloatingMenus={FLOATING_MENUS}
-      onClose={() => onCancel()}
+      onClose={() => { if (!busy) onCancel(); }}
     >
       <ModalHeader title={title} iconDescription={DIALOG_CLOSE_LABEL} />
       <ModalBody>

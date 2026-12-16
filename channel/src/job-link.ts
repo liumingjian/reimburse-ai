@@ -1,3 +1,4 @@
+import { MANUAL_STOP_CODE } from '@baox/contract';
 import type { CdpListener, CdpSession } from '@baox/erp-executor/cdp';
 import { observePage } from '@baox/erp-executor/observe';
 import { abortedResult, type ExecutorChannel, type ExecutorEvent, type ResultEvent } from '@baox/erp-executor/protocol';
@@ -59,6 +60,8 @@ export type JobLink = {
   interrupt(interruption: Interruption): void;
   /** The `aborted` result this link ended the job with, if it did. */
   ownResult(): ResultEvent | null;
+  /** Marks the link as manually cancelling: skips slow page observation on final events and unblocks any reconnect wait. */
+  beginCancel(): void;
   close(): void;
 };
 
@@ -109,6 +112,7 @@ export function createJobLink({ jobId, erpOrigin, request, channel, reattach, on
   // The page as it stood when the job last reported: re-read before every event, so it exists when a break comes.
   let last: PageObservation | null = null;
   let own: ResultEvent | null = null;
+  let cancelling = false;
   const subscriptions: Array<{ method: string; listener: CdpListener; off: (() => void) | undefined }> = [];
 
   async function pass(): Promise<void> {
@@ -241,7 +245,9 @@ export function createJobLink({ jobId, erpOrigin, request, channel, reattach, on
         }
         // Not on record: what follows is its first time on the wire, not a replay.
       }
-      if (page && !pageGone) {
+      // While cancelling (or on a manual-stop result), skip page observation: the page may be frozen or closing and there will be no resume.
+      const skipObserve = cancelling || (event.type === 'result' && event.code === MANUAL_STOP_CODE);
+      if (page && !pageGone && !skipObserve) {
         const seen = await observePage(page.session, { targetId: page.targetId, erpOrigin });
         // A break while looking: that look is not the page before it.
         if (state !== 'live' || pageGone) continue;
@@ -304,6 +310,10 @@ export function createJobLink({ jobId, erpOrigin, request, channel, reattach, on
     },
     interrupt,
     ownResult: () => own,
+    beginCancel() {
+      cancelling = true;
+      if (state === 'interrupted') stop();
+    },
     close: stop,
   };
 }

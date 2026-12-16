@@ -57,6 +57,7 @@ export function erpSteps(active: number, status: ErpStep['status'] = 'running'):
 export function idleErp(): Erp {
   return {
     status: 'idle',
+    attempted: false,
     steps: [],
     currentStage: null,
     progress: null,
@@ -73,10 +74,11 @@ export function idleErp(): Erp {
 }
 
 // `rowCount`: the task's 明细 rows, which 填写明细 counts one by one (去报销进度).
-export function erpRunning(active: number, rowCount: number): Erp {
+export function erpRunning(active: number, rowCount: number, attempted = active >= ERP_STEP_INDEX.receipt): Erp {
   return {
     ...idleErp(),
     status: 'running',
+    attempted,
     steps: erpSteps(active, 'running'),
     currentStage: erpStageAt(active),
     progress: erpProgress(active, rowCount, 0),
@@ -187,7 +189,7 @@ export function emptyReadback(): Readback {
 }
 
 export function emptyReconcile(): Reconcile {
-  return { status: 'none', bucket: null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: null, draftNo: null, rows: [], reasons: [], capture: null };
+  return { status: 'none', running: false, bucket: null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: null, draftNo: null, rows: [], reasons: [], capture: null };
 }
 
 // 对账判定（内核 classifyReconciliation 的对应）：bucket 决定建议的处置；「已保存」还要看收票与明细合计是否相等、
@@ -245,6 +247,7 @@ export function applyReadbackMismatch(snapshot: TaskSnapshot, draftNo: string): 
   snapshot.readback = readback;
   snapshot.reconcile = {
     status: 'pending',
+    running: false,
     ...reconcileVerdict('已保存', false),
     banner: `报销系统中存在草稿 ${draftNo}，${readback.rows.length} 行明细中 ${readback.rows.length - bad.length} 行一致，${bad.length} 行不一致。`,
     draftNo,
@@ -272,7 +275,7 @@ export function unjudgedReconcile(reasons: readonly string[]): Reconcile {
 function applyUncertainStop(snapshot: TaskSnapshot, stage: 'fill' | 'handover', abortReason: string, reason: string, capture: Reconcile['capture'] = null): void {
   const rows = snapshot.lines.length;
   snapshot.erp = {
-    ...erpRunning(ERP_STEP_INDEX[stage], rows),
+    ...erpRunning(ERP_STEP_INDEX[stage], rows, true),
     status: 'aborted',
     steps: erpSteps(ERP_STEP_INDEX[stage], 'failed'),
     currentStage: stage,

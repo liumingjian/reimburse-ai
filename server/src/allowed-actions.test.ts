@@ -22,14 +22,14 @@ describe('allowed actions in the snapshot', () => {
     expect(allowed).toEqual(TASK_ACTIONS.filter((action) => allowed.includes(action)));
   });
 
-  it('a running 去报销 offers nothing at all, and the list will not void a task mid-write; ERP 草稿已交接 leaves print and 作废', async () => {
+  it('a running 去报销 offers only 手动停止, and the list will not void a task mid-write; ERP 草稿已交接 leaves print and 作废', async () => {
     const gate = gated(drafted);
     const scene = await scenario(server).at('actions', { erp: gate.script });
     await scene.accept('start-erp-write');
     await gate.running;
     const running = await scene.snapshot();
     expect(running).toMatchObject({ stage: 'erp', step: { kind: 'none' }, erp: { status: 'running' } });
-    expect(running.allowedActions).toEqual([]);
+    expect(running.allowedActions).toEqual(['cancel_erp_job']);
     const list = TaskListSchema.parse(await (await scene.client.request('/api/tasks')).json());
     expect(list.tasks.find((task) => task.taskId === scene.task.taskId)).toMatchObject({ abandonable: false });
 
