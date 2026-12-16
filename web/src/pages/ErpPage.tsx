@@ -1,17 +1,21 @@
-import { useEffect, useRef, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Button, InlineNotification, ProgressBar } from '@carbon/react';
-import { CheckmarkFilled, ErrorFilled, InProgress, Renew } from '@carbon/icons-react';
-import { DRAFT_HANDOVER_NOTICE, ERP_EXTERNAL_WAIT_COPY, ERP_SAVED_OUTCOME_NOTICE, type ErpStep, type TaskSnapshot, STAGE_DEFAULT_PAGE } from '@baox/contract';
+import { CheckmarkFilled, ErrorFilled, InProgress, Renew, WarningAlt } from '@carbon/icons-react';
+import { DRAFT_HANDOVER_NOTICE, ERP_EXTERNAL_WAIT_COPY, ERP_SAVED_OUTCOME_NOTICE, MANUAL_STOP_COPY, type ErpStep, type TaskSnapshot, STAGE_DEFAULT_PAGE } from '@baox/contract';
 import { useAppStore } from '../adapter/context';
 import { navigate, taskHash } from '../router';
+import { ActionBar } from '../shell/ActionBar';
 import { ActionGroup } from '../shell/ActionGroup';
+import { ConfirmDialog } from '../shell/Dialog';
 import { PageHeader } from '../shell/PageHeader';
+import { useAction } from '../shell/useAction';
 import { DraftReview, UnverifiedDraftReview } from './DraftReview';
 import { PAGE_COPY } from './page-copy';
 import { ErpDetailActivity } from './ErpDetailActivity';
 
 // The page renders the server's recorded ERP read state. Refresh reads that state only; it never dispatches another
 // fill. Nothing here waits for the employee: the 本地执行器 signs in by itself and ends at 暂存 (ADR-0037).
+// While a fill runs, 手动停止 (ADR-0046) lives in the sticky ActionBar guarded by ConfirmDialog.
 
 const STATUS_LABEL: Readonly<Record<ErpStep['status'], string>> = {
   todo: '',
@@ -38,18 +42,49 @@ export function ErpPage({ snapshot }: { snapshot: TaskSnapshot }) {
   const copy = PAGE_COPY.erp;
   const { erp, stage } = snapshot;
   const store = useAppStore();
+  const { busy, error, errorLink, run, clearError } = useAction(taskId);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const canRefresh = erp.allowedActions.includes('refresh');
+  const writing = erp.status !== 'idle' && erp.status !== 'done' && erp.status !== 'aborted';
+  const allowCancel = writing && snapshot.allowedActions.includes('cancel_erp_job');
+  const completedNotice = erp.outcome === 'drafted' ? DRAFT_HANDOVER_NOTICE : erp.outcome === 'saved' ? ERP_SAVED_OUTCOME_NOTICE : null;
+  const stopConsequence = erp.attempted ? MANUAL_STOP_COPY.fillAfterAttemptConsequence : MANUAL_STOP_COPY.fillBeforeAttemptConsequence;
 
   // Follow the server-selected task stage after a terminal result. This component does not infer a result from steps.
   const previousStatus = useRef(erp.status);
   useEffect(() => {
     const was = previousStatus.current;
     previousStatus.current = erp.status;
-    if (was !== 'aborted' && erp.status === 'aborted' && stage !== 'erp') navigate(taskHash(taskId, STAGE_DEFAULT_PAGE[stage]), true);
+    if (((was !== 'aborted' && erp.status === 'aborted') || (was === 'running' && erp.status === 'idle')) && stage !== 'erp') {
+      navigate(taskHash(taskId, STAGE_DEFAULT_PAGE[stage]), true);
+    }
   }, [erp.status, stage, taskId]);
 
-  const canRefresh = erp.allowedActions.includes('refresh');
-  const writing = erp.status !== 'idle' && erp.status !== 'done' && erp.status !== 'aborted';
-  const completedNotice = erp.outcome === 'drafted' ? DRAFT_HANDOVER_NOTICE : erp.outcome === 'saved' ? ERP_SAVED_OUTCOME_NOTICE : null;
+  useEffect(() => {
+    if (!allowCancel) {
+      if (confirmOpen) setConfirmOpen(false);
+      clearError();
+    }
+  }, [allowCancel, confirmOpen, clearError]);
+
+  const openConfirm = () => {
+    clearError();
+    setConfirmOpen(true);
+  };
+
+  const closeConfirm = () => {
+    if (busy) return;
+    clearError();
+    setConfirmOpen(false);
+  };
+
+  const confirmStop = async () => {
+    const outcome = await run((adapter) => adapter.cancelErpJob(taskId));
+    if (!outcome.ok) return;
+    setConfirmOpen(false);
+    if (outcome.snapshot.stage !== 'erp') navigate(taskHash(taskId, STAGE_DEFAULT_PAGE[outcome.snapshot.stage]), true);
+  };
 
   return (
     <>
@@ -159,6 +194,44 @@ export function ErpPage({ snapshot }: { snapshot: TaskSnapshot }) {
           </>
         ) : null}
       </section>
+
+      {allowCancel ? (
+        <ActionBar
+          label={MANUAL_STOP_COPY.fillButton}
+          consequenceProps={{ className: 'app-reconcile-consequence' }}
+          consequence={
+            <>
+              <WarningAlt />
+              <div>
+                <p>
+                  <strong>{stopConsequence}</strong>
+                </p>
+              </div>
+            </>
+          }
+          actions={
+            <Button kind={erp.attempted ? 'danger--tertiary' : 'secondary'} disabled={busy} onClick={openConfirm}>
+              {MANUAL_STOP_COPY.fillButton}
+            </Button>
+          }
+          error={confirmOpen ? null : error}
+          errorLink={confirmOpen ? null : errorLink}
+        />
+      ) : null}
+
+      {confirmOpen ? (
+        <ConfirmDialog
+          danger={erp.attempted}
+          title={MANUAL_STOP_COPY.fillDialogTitle}
+          confirmLabel={busy ? MANUAL_STOP_COPY.stoppingButton : MANUAL_STOP_COPY.fillButton}
+          busy={busy}
+          error={error}
+          onConfirm={() => void confirmStop()}
+          onCancel={closeConfirm}
+        >
+          <p>{stopConsequence}</p>
+        </ConfirmDialog>
+      ) : null}
     </>
   );
 }

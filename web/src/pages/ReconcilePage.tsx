@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import { Button, InlineNotification } from '@carbon/react';
 import { Renew, WarningAlt } from '@carbon/icons-react';
-import { type ActionOutcome, type AppAdapter, HUMAN_REVIEW_NOTICE, type Reconcile, REFILL_COPY, type TaskSnapshot } from '@baox/contract';
+import { type ActionOutcome, type AppAdapter, HUMAN_REVIEW_NOTICE, MANUAL_STOP_COPY, type Reconcile, REFILL_COPY, type TaskSnapshot } from '@baox/contract';
+import { useAppStore } from '../adapter/context';
 import { navigate, taskHash } from '../router';
 import { ActionBar } from '../shell/ActionBar';
+import { ConfirmDialog } from '../shell/Dialog';
 import { PageHeader } from '../shell/PageHeader';
 import { SummaryBar, SummaryField } from '../shell/SummaryBar';
 import { useAction } from '../shell/useAction';
@@ -14,8 +17,8 @@ import { ErpDetailActivity } from './ErpDetailActivity';
 // 对账页：写入中止后停在这里。页面只说一件事：顶部一条错误通知（写入结果不确定，副标题是中止原因）；
 // 事实（单据编号、对账中断点、处置状态、建议处置、对账结果句）放进摘要条；逐行比对照旧；
 // 唯一要做的处置放在吸底操作栏里，左边写后果（含人工核对固定句），右边放按钮。
-// 处置只渲染服务端此刻接受的那些（snapshot.allowedActions 里的 reconcile、refill、hand_off）：原地等待有两条出路，wait = 重新对账（只读报销系统再判定一次）、
-// refill = 重新去报销（重开一张单据从头走一遍）；转人工 = 终止后续写入。
+// 处置只渲染服务端此刻接受的那些（snapshot.allowedActions 里的 reconcile、refill、hand_off，以及对账运行中的 cancel_erp_job）：
+// 原地等待有两条出路，wait = 重新对账（只读报销系统再判定一次）、refill = 重新去报销（重开一张单据从头走一遍）；转人工 = 终止后续写入。
 // 建议的那个（reconcile.actionCode）是主按钮，后果说明也按它写：建议原地等待时通常两个按钮都在，但主张的是先去看再对账。
 // 结论和一致、不一致的行数全部来自服务端（reconcile.banner），页面不自己数行、不重试写入、不改报销系统。
 
@@ -30,8 +33,11 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
   const taskId = snapshot.task.taskId;
   const copy = PAGE_COPY.reconcile;
   const { erp, reconcile, step } = snapshot;
+  const store = useAppStore();
   const handedOff = reconcile.status === 'handed_off';
-  // 处置按钮只看服务端 taskPolicy 此刻接受的动作（snapshot.allowedActions）：对账作业在跑、已转人工时一个也没有。
+  const reconciling = reconcile.running;
+  // 处置按钮只看服务端 taskPolicy 此刻接受的动作（snapshot.allowedActions）：对账作业在跑时只允许停止对账。
+  const allowCancel = reconciling && snapshot.allowedActions.includes('cancel_erp_job');
   const allowWait = snapshot.allowedActions.includes('reconcile');
   const allowHandOff = snapshot.allowedActions.includes('hand_off');
   // 重新去报销：发票已导入、明细还没写、报销系统里还没有单据编号时服务端给出的出路。页面只照服务端说的渲染。
@@ -39,6 +45,30 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
   // 建议的处置：两个按钮都在时，它是主按钮，后果说明也按它写。
   const suggestHandOff = reconcile.actionCode === 'hand_off';
   const { busy, error, errorLink, run } = useAction(taskId);
+  const stopAction = useAction(taskId);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (snapshot.stage === 'done') navigate(taskHash(taskId, 'done'), true);
+  }, [snapshot.stage, taskId]);
+
+  useEffect(() => {
+    if (!allowCancel) {
+      if (confirmOpen) setConfirmOpen(false);
+      stopAction.clearError();
+    }
+  }, [allowCancel, confirmOpen, stopAction.clearError]);
+
+  const openConfirm = () => {
+    stopAction.clearError();
+    setConfirmOpen(true);
+  };
+
+  const closeConfirm = () => {
+    if (stopAction.busy) return;
+    stopAction.clearError();
+    setConfirmOpen(false);
+  };
 
   const act = async (action: (adapter: AppAdapter) => Promise<ActionOutcome>) => {
     const outcome = await run(action);
@@ -48,9 +78,41 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
     else if (outcome.snapshot.stage === 'erp') navigate(taskHash(taskId, 'erp'));
   };
 
+  const confirmStop = async () => {
+    const outcome = await stopAction.run((adapter) => adapter.cancelErpJob(taskId));
+    if (!outcome.ok) return;
+    setConfirmOpen(false);
+    if (outcome.snapshot.stage === 'done') navigate(taskHash(taskId, 'done'));
+  };
+
   return (
     <>
-      <PageHeader title={copy.title} lead={copy.lead} />
+      <PageHeader
+        title={copy.title}
+        lead={copy.lead}
+        {...(reconciling
+          ? {
+            actions: (
+              <Button kind="secondary" renderIcon={Renew} onClick={() => void store.refreshTask(taskId)}>
+                刷新状态
+              </Button>
+            ),
+          }
+          : {})}
+      />
+
+      {reconciling ? (
+        <InlineNotification
+          className="app-reconcile-running"
+          kind="warning"
+          role="status"
+          lowContrast
+          hideCloseButton
+          statusIconDescription="注意"
+          title={MANUAL_STOP_COPY.reconcileRunningTitle}
+          subtitle={MANUAL_STOP_COPY.reconcileRunningSubtitle}
+        />
+      ) : null}
 
       {/* 写入中止（erp.status 为 aborted，契约：对账阶段就是写入结果不确定后的停顿）就说「写入结果不确定」；
           中止原因是副标题，服务端没给时只写标题。 */}
@@ -91,9 +153,9 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
       <SummaryBar label="对账摘要">
         <SummaryField label="单据编号" value={reconcile.draftNo ?? '尚未读到单据编号'} mono testId="reconcile-draft-no" />
         <SummaryField label="对账中断点" value={reconcile.bucket ?? '尚未判定'} testId="reconcile-bucket" />
-        <SummaryField label="处置状态" value={STATUS_LABEL[reconcile.status]} testId="reconcile-status" />
+        <SummaryField label="处置状态" value={reconciling ? '正在对账' : STATUS_LABEL[reconcile.status]} testId="reconcile-status" />
         <SummaryField label="建议处置" value={reconcile.action ?? '尚未判定'} />
-        {reconcile.banner ? <SummaryField label="对账结果" value={reconcile.banner} wide testId="reconcile-banner" /> : null}
+        {!reconciling && reconcile.banner ? <SummaryField label="对账结果" value={reconcile.banner} wide testId="reconcile-banner" /> : null}
       </SummaryBar>
       {reconcile.reasons.length > 0 ? (
         <ul className="app-reconcile-reasons" aria-label="对账原因">
@@ -109,7 +171,29 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
         <p className="app-caption">还没有读到可以逐行比对的报销系统明细。</p>
       )}
 
-      {handedOff || (!allowWait && !allowHandOff && !allowRefill) ? null : (
+      {allowCancel ? (
+        <ActionBar
+          label={MANUAL_STOP_COPY.reconcileButton}
+          consequenceProps={{ className: 'app-reconcile-consequence' }}
+          consequence={
+            <>
+              <WarningAlt />
+              <div>
+                <p>
+                  <strong>{MANUAL_STOP_COPY.reconcileConsequence}</strong>
+                </p>
+              </div>
+            </>
+          }
+          actions={
+            <Button kind="secondary" disabled={stopAction.busy} onClick={openConfirm}>
+              {MANUAL_STOP_COPY.reconcileButton}
+            </Button>
+          }
+          error={confirmOpen ? null : stopAction.error}
+          errorLink={confirmOpen ? null : stopAction.errorLink}
+        />
+      ) : handedOff || (!allowWait && !allowHandOff && !allowRefill) ? null : (
         // 吸底操作栏（与整单明细确认同一种）：左边写后果，右边放服务端允许的处置按钮。应用不自动改写报销系统，也不重试写入。
         <ActionBar
           label="处置"
@@ -148,6 +232,20 @@ export function ReconcilePage({ snapshot }: { snapshot: TaskSnapshot }) {
           errorLink={errorLink}
         />
       )}
+
+      {confirmOpen ? (
+        <ConfirmDialog
+          danger={false}
+          title={MANUAL_STOP_COPY.reconcileDialogTitle}
+          confirmLabel={stopAction.busy ? MANUAL_STOP_COPY.stoppingButton : MANUAL_STOP_COPY.reconcileButton}
+          busy={stopAction.busy}
+          error={stopAction.error}
+          onConfirm={() => void confirmStop()}
+          onCancel={closeConfirm}
+        >
+          <p>{MANUAL_STOP_COPY.reconcileConsequence}</p>
+        </ConfirmDialog>
+      ) : null}
     </>
   );
 }

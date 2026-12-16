@@ -259,6 +259,7 @@ export function t2Snapshot(): TaskSnapshot {
   snapshot.preparation = preparationReady();
   snapshot.erp = {
     status: 'aborted',
+    attempted: true,
     steps: [],
     currentStage: 'handover',
     progress: null,
@@ -275,6 +276,7 @@ export function t2Snapshot(): TaskSnapshot {
   // 已保存但严格逐行不一致 ⇒ 转人工（human_review），只允许转人工。
   snapshot.reconcile = {
     status: 'pending',
+    running: false,
     ...reconcileVerdict('已保存', false),
     banner: `报销系统中存在草稿 ${T2_DRAFT_NO}，5 行明细中 4 行一致，1 行不一致。`,
     draftNo: T2_DRAFT_NO,
@@ -312,6 +314,7 @@ export function t3Snapshot(): TaskSnapshot {
   snapshot.preparation = preparationReady();
   snapshot.erp = {
     status: 'done',
+    attempted: true,
     steps: [],
     currentStage: 'handover',
     progress: null,

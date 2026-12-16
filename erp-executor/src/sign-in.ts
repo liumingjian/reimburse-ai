@@ -13,7 +13,7 @@
 
 import { evalIn, type CdpSession } from './cdp';
 import { HIT_JS, clickReach, type Reach } from './hit';
-import { sleep, waitFor } from './pace';
+import { sleep, throwIfAborted, waitFor } from './pace';
 import { erpEntryOf, identityFromObservation, READ_ONLY_SNIPPET, type Observation } from './probe';
 import { signInSnippet } from './recording/sign-in';
 
@@ -56,6 +56,7 @@ export type SignInPorts = {
   prefetch(): Promise<void>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  signal?: AbortSignal;
 };
 
 export type SignInTiming = {
@@ -88,13 +89,16 @@ const RESUBMITS = 2;
 /** The login as a sequence of looks and acts, independent of how the page is reached. */
 export async function signInWith(ports: SignInPorts, timing: SignInTiming = SIGN_IN_TIMING): Promise<SignInOutcome> {
   const now = ports.now ?? Date.now;
-  const pause = ports.sleep ?? sleep;
+  const signal = ports.signal;
+  const pause = ports.sleep ?? ((ms: number) => sleep(ms, signal));
   const started = now();
   const fail = (code: SignInFailure, message: string): SignInOutcome => ({ ok: false, code, message, ms: now() - started });
   const signedIn = (look: LoginLook | null) => look?.verdict === 'matched' && look.onMainConsole;
 
+  throwIfAborted(signal);
   // Already in: a persistent profile whose last session was never signed out.
   const first = await ports.look();
+  throwIfAborted(signal);
   if (signedIn(first)) return { ok: true, submitted: false, ms: now() - started };
 
   // 1. The form itself, not readyState. Live 2026-10-20 2 of 21 entry pages never showed it (a body left empty for
@@ -117,7 +121,9 @@ export async function signInWith(ports: SignInPorts, timing: SignInTiming = SIGN
     let quietSince: number | null = null;
     let seen = -1;
     while (now() < deadline) {
+      throwIfAborted(signal);
       const l = await ports.look();
+      throwIfAborted(signal);
       const ready = !!l?.form && l.dataCentreReady && !l.languageMissing;
       if (ready && l!.requests === seen) {
         quietSince ??= now();
@@ -153,8 +159,11 @@ export async function signInWith(ports: SignInPorts, timing: SignInTiming = SIGN
   let stuckSince: number | null = null;
   let confirmedOnline = false;
   while (now() < deadline) {
+    throwIfAborted(signal);
     await pause(timing.pollMs);
+    throwIfAborted(signal);
     look = await ports.look();
+    throwIfAborted(signal);
     if (signedIn(look)) return { ok: true, submitted: true, ms: now() - started };
     if (!look) continue;
     if (look.languageMissing?.reach?.onTarget && submits <= RESUBMITS) {
@@ -193,10 +202,14 @@ export async function signInWith(ports: SignInPorts, timing: SignInTiming = SIGN
 
 async function poll(ports: SignInPorts, ok: (look: LoginLook | null) => boolean, ms: number, pollMs: number, now: () => number, pause: (ms: number) => Promise<void>) {
   const deadline = now() + ms;
+  throwIfAborted(ports.signal);
   let look = await ports.look();
+  throwIfAborted(ports.signal);
   while (!ok(look) && now() < deadline) {
     await pause(pollMs);
+    throwIfAborted(ports.signal);
     look = await ports.look();
+    throwIfAborted(ports.signal);
   }
   return look;
 }
@@ -258,24 +271,33 @@ const PREFETCH = `(async () => {
   return true;
 })()`;
 
-async function lookAt(session: CdpSession, origin: string): Promise<LoginLook | null> {
-  const observed = await evalIn<Observation>(session, READ_ONLY_SNIPPET, { timeout: 15_000 }).catch(() => null);
-  const facts = await evalIn<Omit<LoginLook, 'verdict' | 'onMainConsole'>>(session, LOGIN_LOOK, { timeout: 10_000 }).catch(() => null);
+const swallowUnlessAborted = (signal?: AbortSignal) => (error: unknown) => {
+  if (signal?.aborted) throw error;
+  return null;
+};
+
+async function lookAt(session: CdpSession, origin: string, signal?: AbortSignal): Promise<LoginLook | null> {
+  throwIfAborted(signal);
+  const onError = swallowUnlessAborted(signal);
+  const observed = await evalIn<Observation>(session, READ_ONLY_SNIPPET, { timeout: 15_000, ...(signal ? { signal } : {}) }).catch(onError);
+  const facts = await evalIn<Omit<LoginLook, 'verdict' | 'onMainConsole'>>(session, LOGIN_LOOK, { timeout: 10_000, ...(signal ? { signal } : {}) }).catch(onError);
   if (!facts) return null;
   const verdict = identityFromObservation(observed, { transport: 'chromium-cdp', origin });
   return { ...facts, verdict: verdict?.status ?? 'loading', onMainConsole: observed?.onMainConsole === true };
 }
 
 /** Sign in on `session`'s page, which shows the ERP entry. */
-export function signIn(session: CdpSession, { origin, credentials, timing }: { origin: string; credentials: ErpCredentials; timing?: SignInTiming }): Promise<SignInOutcome> {
+export function signIn(session: CdpSession, { origin, credentials, timing, signal }: { origin: string; credentials: ErpCredentials; timing?: SignInTiming; signal?: AbortSignal }): Promise<SignInOutcome> {
+  const onError = swallowUnlessAborted(signal);
   return signInWith({
-    look: () => lookAt(session, origin),
-    submit: async () => (await evalIn<{ ok: boolean }>(session, signInSnippet(credentials.account, credentials.password)).catch(() => null))?.ok === true,
+    look: () => lookAt(session, origin, signal),
+    submit: async () => (await evalIn<{ ok: boolean }>(session, signInSnippet(credentials.account, credentials.password), signal ? { signal } : undefined).catch(onError))?.ok === true,
     confirm: async (reach, label) => { await clickReach(session, reach, label); },
     // The entry page loaded again, not a Page.reload: live 2026-10-20 a reload left a timed-out load where it was, and
     // navigating brought the form.
-    reload: async () => { await session.send('Page.navigate', { url: erpEntryOf(origin) }).catch(() => null); await sleep(2000); },
-    prefetch: async () => { await evalIn(session, PREFETCH, { timeout: 240_000 }).catch(() => null); },
+    reload: async () => { await session.send('Page.navigate', { url: erpEntryOf(origin) }, signal ? { signal } : undefined).catch(onError); await sleep(2000, signal); },
+    prefetch: async () => { await evalIn(session, PREFETCH, { timeout: 240_000, ...(signal ? { signal } : {}) }).catch(onError); },
+    ...(signal ? { signal } : {}),
   }, timing);
 }
 
@@ -296,9 +318,9 @@ const LOGOUT = `(async () => {
  * whatever this says.
  */
 export async function signOut(session: CdpSession, { origin, verify = true, waitMs = 30_000 }: { origin: string; verify?: boolean; waitMs?: number }): Promise<{ httpStatus: number | null; verified: boolean }> {
-  const httpStatus = await evalIn<number>(session, LOGOUT, { timeout: 30_000 }).catch(() => null);
+  const httpStatus = await evalIn<number>(session, LOGOUT, { timeout: waitMs }).catch(() => null);
   if (!verify) return { httpStatus, verified: false };
-  await session.send('Page.reload', { ignoreCache: false }).catch(() => null);
+  await session.send('Page.reload', { ignoreCache: false }, { timeout: waitMs }).catch(() => null);
   const after = await waitFor(() => lookAt(session, origin), (l) => l?.verdict === 'not_logged_in' || l?.verdict === 'matched', waitMs, 1000).catch(() => null);
   return { httpStatus, verified: after?.verdict === 'not_logged_in' };
 }

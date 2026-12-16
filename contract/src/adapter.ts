@@ -157,6 +157,8 @@ export interface AppAdapter {
   // 修改当前任务的常驻城市：第一次写入报销系统之前可改；服务端重新推导费用类别，并记为这个账号的常驻城市。
   setTaskHomeCity(taskId: string, homeCity: string, stepToken: string): Promise<ActionOutcome>;
   startErpWrite(taskId: string, stepToken: string): Promise<ActionOutcome>;
+  // 手动停止（ADR-0046）：中止当前正在运行的去报销或对账；不带 stepToken，避免运行中 SSE 进度刷新导致误判过期。
+  cancelErpJob(taskId: string): Promise<ActionOutcome>;
   // 重新对账：只读 ERP 再判定一次，不发起任何写入。转人工：终止后续 ERP 写入，交给用户接管。两者都回传当前对账 step 的 stepToken。
   reconcile(taskId: string, stepToken: string): Promise<ActionOutcome>;
   handOff(taskId: string, stepToken: string): Promise<ActionOutcome>;

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { DRAFT_HANDOVER_NOTICE } from '@baox/contract';
+import { DRAFT_HANDOVER_NOTICE, MANUAL_STOP_COPY } from '@baox/contract';
 import { App } from '../App';
 import { createMockAdapter, type Fault } from '../mock/mock-adapter';
 
@@ -468,4 +468,60 @@ test.each(['running', 'aborted'] as const)('shows the reported business detail a
   expect(activity.textContent).toContain(status === 'running' ? '最近上报位置' : '停止前最后上报位置');
   fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
   await waitFor(() => expect(screen.getByTestId('erp-detail-activity').textContent).toContain('第 4 条明细'));
+});
+
+describe('手动停止（ADR-0046）', () => {
+  test('写入前运行中：吸底栏显示停止填报，点开普通确认弹层，确认后回到整单明细确认并显示停止原因', async () => {
+    window.location.hash = '#/task/T1/erp';
+    const adapter = createMockAdapter({ seed: 'erp', fault: null, erpStepMs: 5 });
+    render(<App adapter={adapter} />);
+    await erpHeading();
+
+    const barRegion = screen.getByRole('region', { name: '停止填报' });
+    expect(barRegion.textContent).toContain('报销任务不会作废');
+    fireEvent.click(within(barRegion).getByRole('button', { name: '停止填报' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '停止本次填报？' });
+    expect(dialog.closest('.cds--modal--danger')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止填报' }));
+
+    await screen.findByRole('heading', { name: '整单明细确认' });
+    expect((await screen.findByTestId('erp-abort-reason')).textContent).toContain('手动停止');
+  });
+
+  test('已触发报销系统写入后运行中：点开红色危险确认弹层，确认后进入对账页', async () => {
+    window.location.hash = '#/task/T1/erp';
+    const adapter = createMockAdapter({ seed: 'erp', fault: null, erpStepMs: 5 });
+    const original = adapter.getSnapshot.bind(adapter);
+    const cancelSpy = vi.spyOn(adapter, 'cancelErpJob').mockImplementation(async (taskId) => {
+      const base = await original(taskId);
+      const next = {
+        ...base,
+        stage: 'reconcile' as const,
+        step: { kind: 'reconcile' as const, stepToken: 'tok-reconcile' },
+        erp: { ...base.erp, status: 'aborted' as const, attempted: true, abortReason: MANUAL_STOP_COPY.fillStoppedUnknownReason },
+        reconcile: { ...base.reconcile, status: 'pending' as const, running: false, allowedActions: ['wait' as const, 'hand_off' as const] },
+        allowedActions: ['reconcile' as const, 'hand_off' as const, 'print' as const, 'summary' as const, 'void_task' as const],
+      };
+      return { ok: true, snapshot: next };
+    });
+    vi.spyOn(adapter, 'getSnapshot').mockImplementation(async (taskId) => {
+      const snapshot = await original(taskId);
+      return { ...snapshot, erp: { ...snapshot.erp, status: 'running', attempted: true }, allowedActions: ['cancel_erp_job'] };
+    });
+
+    render(<App adapter={adapter} />);
+    await erpHeading();
+
+    const barRegion = screen.getByRole('region', { name: '停止填报' });
+    expect(barRegion.textContent).toContain('进入对账确认实际状态');
+    fireEvent.click(within(barRegion).getByRole('button', { name: '停止填报' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '停止本次填报？' });
+    expect(dialog.closest('.cds--modal--danger')).not.toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止填报' }));
+
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith('T1'));
+    expect(window.location.hash).toBe('#/task/T1/reconcile');
+  });
 });

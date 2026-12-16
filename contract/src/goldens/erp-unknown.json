@@ -520,6 +520,7 @@
   },
   "erp": {
     "status": "aborted",
+    "attempted": true,
     "steps": [
       {
         "key": "chromium",
@@ -608,6 +609,7 @@
       "screenshotUrl": "/api/tasks/00000000-0000-4000-8000-000000000001/erp-capture"
     },
     "status": "pending",
+    "running": false,
     "bucket": null,
     "action": null,
     "actionCode": null,

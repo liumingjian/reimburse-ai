@@ -131,8 +131,9 @@ export function createApp({ db, dataDir, webDist = null, now = () => new Date(),
     forJob: (accountId) => erpCredentials.forJob(accountId, { untested: !!erpExecutor }),
     refusedInJob: (accountId, used, message) => erpCredentials.refusedInJob(accountId, used, message),
   };
-  const fillJobs = createFillJobs({ db, lease: erpLease, execute: erpExecutor ?? remote.fill, record, schedule, credentials: jobCredentials, onSettled: (run, outcome) => serviceFor(run.accountId).autoRerun(run.taskId, run.jobId, outcome) });
-  const reconcileJobs = createReconcileJobs({ db, lease: erpLease, execute: reconcileExecutor ?? remote.reconcile, record, schedule, credentials: jobCredentials });
+  const notifyCancel = erpExecutor ? undefined : remote.cancel;
+  const fillJobs = createFillJobs({ db, lease: erpLease, execute: erpExecutor ?? remote.fill, record, schedule, ...(notifyCancel ? { notifyCancel } : {}), credentials: jobCredentials, onSettled: (run, outcome) => serviceFor(run.accountId).autoRerun(run.taskId, run.jobId, outcome) });
+  const reconcileJobs = createReconcileJobs({ db, lease: erpLease, execute: reconcileExecutor ?? remote.reconcile, record, schedule, ...(reconcileExecutor ? {} : { notifyCancel: remote.cancel }), credentials: jobCredentials });
   // Story 13 and ADR-0037: a 去报销 runs only in the owner's paired 本地执行器, and is refused before any job exists when
   // it cannot run there, saying which is missing. No pairing at all is the task policy's refusal (`executorPaired`,
   // with the 设置页 as its link); a pairing whose 本地执行器 is not connected, or that has no authorised 凭据 to sign in
@@ -147,6 +148,7 @@ export function createApp({ db, dataDir, webDist = null, now = () => new Date(),
     config: erpConfig,
     run: (job) => fillJobs.run(job),
     reconcile: (job) => reconcileJobs.run(job),
+    cancel: (jobId, kind) => (kind === 'fill' ? fillJobs.cancel(jobId) : reconcileJobs.cancel(jobId)),
     acquireErp: () => maintenance.enter('erp'),
     acquireBackground: () => maintenance.enter('background'),
     ...(erpExecutor ? {} : { executorPaired: hasPairing, executorReady }),
@@ -620,6 +622,8 @@ const TASK_ACTIONS: Readonly<Record<string, TaskAction>> = {
   // 去报销. While another task of the same 应用账号 holds the ERP lease: 409 `erp_in_use`, naming no task. Another
   // account's job never refuses this one (ADR-0019).
   'start-erp-write': taskAction(withToken({}), (tasks, id, { stepToken }) => tasks.startErpWrite(id, stepToken)),
+  // 手动停止 (ADR-0046): stops the running 去报销 or 对账 job; takes no stepToken.
+  'cancel-erp-job': taskAction(z.object({}), (tasks, id) => tasks.cancelErpJob(id)),
   // 去打印 (#190): print settings only, without a stepToken (contract); see `printChange` in tasks.ts.
   'resolve-reimbursement-summary': taskAction(SummaryResolutionSchema, (tasks, id, input) => tasks.resolveReimbursementSummary(id, input)),
   'generate-reimbursement-summary': taskAction(z.object({ printInformation: SummaryPrintInformationSchema.optional() }), (tasks, id, input) => tasks.generateReimbursementSummary(id, input.printInformation)),

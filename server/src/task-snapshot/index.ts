@@ -102,7 +102,7 @@ export function projectSnapshot(task: TaskTable, { facts, view, homeCity, assign
     readback: readbackView(erp, lines),
     reconcile:
       (legacy ? legacyReconcileView(legacy) : null) ??
-      reconcileView(erp, task.task_id, task.lifecycle, lines) ?? { status: 'none', bucket: null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: null, draftNo: null, rows: [], reasons: [], capture: null },
+      reconcileView(erp, task.task_id, task.lifecycle, lines) ?? { status: 'none', running: false, bucket: null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: null, draftNo: null, rows: [], reasons: [], capture: null },
     step,
     // In contract order, so equal policies give equal snapshots.
     allowedActions: TASK_ACTIONS.filter((action) => allowedActions.has(action)),

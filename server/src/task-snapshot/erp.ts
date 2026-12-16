@@ -1,7 +1,7 @@
 // The snapshot's `erp`, `readback`, `reconcile` and `catalog` sections, worded from the task's ERP record
 // (`erp/fill-state.ts`). Which actions are on offer is the task policy's (`task-policy.ts`); these views only word them.
 
-import { EXECUTOR_OFFLINE_CODE, ERP_DRAFT_CHECK_PROGRESS_LABEL, ERP_STEPS, HUMAN_REVIEW_NOTICE, READBACK_FIELD_LABELS, RECONCILE_ACTION_LABELS, RECONCILE_UNJUDGED_BANNER, type Catalog, type Erp, type ErpCapture, type ErpProgress, type ErpProgressStage, type ErpReview, type ErpStep, type Line, type Readback, type ReadbackField, type ReadbackRow, type Reconcile, type ReconcileBucket } from '@baox/contract';
+import { EXECUTOR_OFFLINE_CODE, ERP_DRAFT_CHECK_PROGRESS_LABEL, ERP_STEPS, HUMAN_REVIEW_NOTICE, MANUAL_STOP_CODE, MANUAL_STOP_COPY, READBACK_FIELD_LABELS, RECONCILE_ACTION_LABELS, RECONCILE_UNJUDGED_BANNER, type Catalog, type Erp, type ErpCapture, type ErpProgress, type ErpProgressStage, type ErpReview, type ErpStep, type Line, type Readback, type ReadbackField, type ReadbackRow, type Reconcile, type ReconcileBucket } from '@baox/contract';
 import { erpEntryOf } from '@baox/erp-executor/probe';
 import { erpDetailAmounts, type ResultEvent } from '@baox/erp-executor/protocol';
 import type { LegacyTaskTable, TaskLifecycle } from '../db/schema';
@@ -193,6 +193,7 @@ function detailActivityOf(record: ErpRecord): Erp['detailActivity'] {
 export function erpView(record: ErpRecord): Erp {
   const idle: Erp = {
     status: 'idle',
+    attempted: record.attempted,
     steps: [],
     currentStage: null,
     progress: null,
@@ -229,9 +230,11 @@ export function erpView(record: ErpRecord): Erp {
         ...idle,
         ...readState,
         abortReason:
-          record.result?.code === CATALOG_QUERY_FAILED
-            ? `${CATALOG_QUERY_FAILED_REASON}${reason}`
-            : `上次去报销在写入报销系统之前就停止了，报销系统没有被改动，可以再去报销。原因：${reason}`,
+          record.result?.code === MANUAL_STOP_CODE
+            ? MANUAL_STOP_COPY.fillStoppedBeforeAttemptReason
+            : record.result?.code === CATALOG_QUERY_FAILED
+              ? `${CATALOG_QUERY_FAILED_REASON}${reason}`
+              : `上次去报销在写入报销系统之前就停止了，报销系统没有被改动，可以再去报销。原因：${reason}`,
       };
     // ERP 草稿已交接: the draft has no 单据编号 until the employee saves it.
     case 'drafted':
@@ -242,16 +245,19 @@ export function erpView(record: ErpRecord): Erp {
       const writer = record.writerResult;
       if (writer && !RERUN_STOPPED.test(record.result?.code ?? '')) {
         const writerReason = writer.message ?? writer.code ?? '';
+        const manualStopNotice = record.result?.code === MANUAL_STOP_CODE ? MANUAL_STOP_COPY.fillStoppedBeforeAttemptReason : stoppedBeforeWriting(rerunNo, reason);
         return { ...idle, ...readState, status: 'aborted', draftNo: writer.billNo ?? null,
-          rerunNotice: stoppedBeforeWriting(rerunNo, reason),
+          rerunNotice: manualStopNotice,
           abortReason: writer.code === FORM_OBSTRUCTED_BEFORE_FILL ? writerReason : `${UNKNOWN_REASON}${writerReason}` };
       }
       return { ...idle, ...readState, status: 'aborted', draftNo: record.result?.billNo ?? null,
         // A re-run that stopped before uploading filled nothing: its own reason says so, and «仍然没有完成» would not.
-        rerunNotice: stoppedRerun ?? (rerunNo && !RERUN_STOPPED.test(record.result?.code ?? '') ? rerunSpent(rerunNo) : null),
-        abortReason: record.result?.code === FORM_OBSTRUCTED_BEFORE_FILL || RERUN_STOPPED.test(record.result?.code ?? '')
-          ? reason
-          : `${UNKNOWN_REASON}${reason}` };
+        rerunNotice: stoppedRerun ?? (rerunNo && record.result?.code !== MANUAL_STOP_CODE && !RERUN_STOPPED.test(record.result?.code ?? '') ? rerunSpent(rerunNo) : null),
+        abortReason: record.result?.code === MANUAL_STOP_CODE
+          ? MANUAL_STOP_COPY.fillStoppedUnknownReason
+          : record.result?.code === FORM_OBSTRUCTED_BEFORE_FILL || RERUN_STOPPED.test(record.result?.code ?? '')
+            ? reason
+            : `${UNKNOWN_REASON}${reason}` };
     }
     default:
       // A catalog mismatch (its problems are in the catalog section): nothing was written.
@@ -380,6 +386,7 @@ const NO_FORM_OPEN_BANNER = '报销系统里现在没有打开任何费用报销
 // Why the latest reconcile run has no read-back, as the page says it.
 function runNotice(result: ResultEvent | null): string | null {
   if (!result || result.status === 'read') return null;
+  if (result.code === MANUAL_STOP_CODE) return MANUAL_STOP_COPY.reconcileStoppedNotice;
   return `这次对账没有读到报销系统，可以再对账一次。原因：${result.message ?? result.code ?? ''}`;
 }
 
@@ -402,6 +409,7 @@ export function reconcileView(record: ErpRecord, taskId: string, lifecycle: Task
   if (lifecycle === 'handed_off' && record.handOff) {
     return {
       status: 'handed_off',
+      running: false,
       bucket: (record.handOff.bucket as ReconcileBucket | null) ?? null,
       action: '转人工',
       actionCode: 'hand_off',
@@ -417,7 +425,7 @@ export function reconcileView(record: ErpRecord, taskId: string, lifecycle: Task
   if (record.facts?.phase !== 'unknown') return null;
   const base = { draftNo, rows, capture };
   if (record.facts.reconciling) {
-    return { ...base, status: 'pending', bucket: judged?.verdict.bucket ?? null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: '正在只读核对报销系统里的这张报销单，不会写入。', reasons: judged?.verdict.reasons ?? fillReasons };
+    return { ...base, status: 'pending', running: true, bucket: judged?.verdict.bucket ?? null, action: null, actionCode: null, allowedActions: [], humanReview: false, banner: '正在只读核对报销系统里的这张报销单，不会写入。', reasons: judged?.verdict.reasons ?? fillReasons };
   }
   const notice = runNotice(record.reconcile?.result ?? null);
   const allowedActions = reconcileActionsOf(record.facts, record);
@@ -425,6 +433,7 @@ export function reconcileView(record: ErpRecord, taskId: string, lifecycle: Task
     return {
       ...base,
       status: 'pending',
+      running: false,
       bucket: null,
       action: null,
       actionCode: null,
@@ -442,6 +451,7 @@ export function reconcileView(record: ErpRecord, taskId: string, lifecycle: Task
     return {
       ...base,
       status: 'pending',
+      running: false,
       bucket: judged.verdict.bucket,
       action: RECONCILE_ACTION_LABELS.refill,
       actionCode: 'refill',
@@ -455,6 +465,7 @@ export function reconcileView(record: ErpRecord, taskId: string, lifecycle: Task
   return {
     ...base,
     status: handOffOnly ? 'pending' : 'waiting',
+    running: false,
     bucket: judged.verdict.bucket,
     action: judged.verdict.action,
     actionCode: handOffOnly ? 'hand_off' : 'wait',
@@ -493,6 +504,7 @@ export function legacyErpView(legacy: LegacyTaskTable): Erp {
   const saved = legacy.outcome === 'draft_handed_over';
   return {
     status: saved ? 'done' : 'idle',
+    attempted: saved || legacy.outcome === 'handed_off',
     steps: [],
     currentStage: saved ? 'handover' : null,
     progress: null,
@@ -509,5 +521,5 @@ export function legacyErpView(legacy: LegacyTaskTable): Erp {
 
 export function legacyReconcileView(legacy: LegacyTaskTable): Reconcile | null {
   if (legacy.outcome !== 'handed_off') return null;
-  return { status: 'handed_off', bucket: legacy.reconcile_bucket as ReconcileBucket | null, action: '转人工', actionCode: null, allowedActions: [], humanReview: true, banner: HUMAN_REVIEW_NOTICE, draftNo: legacy.bill_no, rows: [], reasons: [], capture: null };
+  return { status: 'handed_off', running: false, bucket: legacy.reconcile_bucket as ReconcileBucket | null, action: '转人工', actionCode: null, allowedActions: [], humanReview: true, banner: HUMAN_REVIEW_NOTICE, draftNo: legacy.bill_no, rows: [], reasons: [], capture: null };
 }

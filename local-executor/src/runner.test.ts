@@ -1,7 +1,7 @@
 // The local executor's runner over the fake ERP: the real executor runs through it, the fake stands in for the headless
 // browser, and a small app at the other end records the wire. What is asserted is what the app and the employee's PC
 // can observe: which events went out, how the job ended, and that the browser never outlives the job.
-import type { ErpBrowserMode } from '@baox/contract';
+import { MANUAL_STOP_CODE, type ErpBrowserMode } from '@baox/contract';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION, type ExecutorEvent, type FillPlan } from '@baox/erp-executor/protocol';
@@ -215,5 +215,62 @@ describe('request browser mode', () => {
     await next;
     expect(local.modes).toEqual(['headless', 'headed']);
     expect(local.order).toEqual(['launched', 'closed', 'launched', 'closed']);
+  });
+});
+
+describe('manual stop (erp.cancel, ADR-0046)', () => {
+  it('aborts a running fill immediately, closes its browser, and accepts a follow-up fill without busy refusal', async () => {
+    // Slow sign-in timing simulates a wedged ERP login page on the first run; erp.cancel must interrupt it immediately.
+    // The second browser launches already logged in so the follow-up reconcile completes quickly after `closing`.
+    const stuckFake = await createFakeErp({ origin: ERP_ORIGIN, invoices: [INVOICE], projects: PROJECTS, expenseItems: EXPENSE_ITEMS, loggedIn: false });
+    const readyFake = await createFakeErp({ origin: ERP_ORIGIN, invoices: [INVOICE], projects: PROJECTS, expenseItems: EXPENSE_ITEMS, loggedIn: true });
+    const the = app();
+    const browsers = { launched: 0, closed: 0 };
+    const run = createLocalRunner({
+      request: the.request,
+      connection: the.connection,
+      blobs: { read: async () => INVOICE.bytes },
+      launch: async () => {
+        browsers.launched += 1;
+        const browser = browsers.launched === 1 ? stuckFake.browser : readyFake.browser;
+        return {
+          port: 0,
+          browser,
+          close: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            browsers.closed += 1;
+          },
+        };
+      },
+      pace: FAST_PACE,
+      signInTiming: { formMs: 60_000, formReloadMs: 20_000, readyMs: 60_000, quietMs: 5_000, consoleMs: 60_000, noEffectMs: 10_000, stuckMs: 10_000, pollMs: 5_000 },
+    });
+
+    const fillPromise = run(EXECUTOR_METHODS.fill, { plan, trigger: 'start', credentials: { account: 'tester', password: 'secret' } });
+    // Wait until the login step has started and the runner is busy.
+    await new Promise<void>((resolve) => {
+      const check = () => (run.busy() && the.log.some((e) => e.type === 'step' && e.step === 'login') ? resolve() : setTimeout(check, 5));
+      check();
+    });
+
+    const cancelReply = await run(EXECUTOR_METHODS.cancel, { jobId: plan.jobId });
+    expect(cancelReply).toEqual({ accepted: true });
+
+    // A follow-up request arriving immediately during cancel teardown must queue on `closing`, never fail with `local_executor_busy`.
+    const followUp = run(EXECUTOR_METHODS.reconcile, {
+      plan: { protocolVersion: PROTOCOL_VERSION, kind: 'reconcile', jobId: 'reconcile-after-cancel', taskId: 'task-1', erpOrigin: ERP_ORIGIN },
+      credentials: { account: 'tester', password: 'secret' },
+    });
+
+    const stopped = await fillPromise;
+    expect(stopped).toMatchObject({ type: 'result', status: 'aborted', code: MANUAL_STOP_CODE });
+    const nextResult = await followUp;
+    expect(nextResult).not.toMatchObject({ code: BUSY.code });
+    expect(browsers).toEqual({ launched: 2, closed: 2 });
+    expect(run.busy()).toBe(false);
+
+    // Idempotent for already-finished or unknown jobId.
+    expect(await run(EXECUTOR_METHODS.cancel, { jobId: plan.jobId })).toEqual({ accepted: false });
+    expect(await run(EXECUTOR_METHODS.cancel, { jobId: 'no-such-job' })).toEqual({ accepted: false });
   });
 });

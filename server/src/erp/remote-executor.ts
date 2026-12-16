@@ -26,7 +26,7 @@
 
 import { readErpBrowserSettings } from './browser-settings';
 import type { Db } from '../db/database';
-import { EXECUTOR_OFFLINE_CODE } from '@baox/contract';
+import { EXECUTOR_OFFLINE_CODE, MANUAL_STOP_CODE, MANUAL_STOP_COPY } from '@baox/contract';
 import { EXECUTOR_CONNECTION_LOST_CODE, ChannelError, realTimer, type ChannelRequestHandler, type ExecutorHub, type Schedule } from '../channel/channel';
 import type { ExecutorOptions, FillExecutor } from './fill-jobs';
 import type { ReconcileExecutor } from './reconcile-job';
@@ -43,9 +43,13 @@ const RECONNECT_EXPIRED_MESSAGE = '本地执行器和报销系统页面之间的
 // Back within the window, but the page is not the one the job left.
 export const REOBSERVATION_MISMATCH_CODE = 'reobservation_mismatch';
 
+export type CancelDispatchOutcome = 'sent' | 'offline' | 'ended';
+
 export type RemoteExecutor = {
   fill: FillExecutor;
   reconcile: ReconcileExecutor;
+  // Manual stop (ADR-0046): sends `erp.cancel` to the 本地执行器, or concludes immediately when the job is already offline.
+  cancel: (jobId: string, kind: 'fill' | 'reconcile') => Promise<CancelDispatchOutcome>;
   // The channel's `onRequest`: the 本地执行器's `erp.event`, `erp.detached` and `erp.resume` requests.
   answer: ChannelRequestHandler;
   // The channel's `onLost`: that account's socket went, so its job is interrupted.
@@ -233,6 +237,30 @@ export function createRemoteExecutor({ db, channel: hub, schedule = realTimer }:
   return {
     fill: (plan, channel, { trigger, ...options }) => run(plan, channel, EXECUTOR_METHODS.fill, { plan, trigger }, options),
     reconcile: (plan, channel, options) => run(plan, channel, EXECUTOR_METHODS.reconcile, { plan }, options ?? { credentials: null }),
+    async cancel(jobId, kind) {
+      const job = running.get(jobId);
+      if (!job || job.state === 'ended') return 'ended';
+      const message = kind === 'fill' ? MANUAL_STOP_COPY.fillStoppedReason : MANUAL_STOP_COPY.reconcileStoppedNotice;
+      // Offline inside ADR-0020's reconnect window: stop waiting immediately and conclude on the server.
+      if (job.state === 'interrupted') {
+        job.cancelWindow?.();
+        job.cancelWindow = null;
+        await conclude(job, MANUAL_STOP_CODE, message);
+        return 'offline';
+      }
+      try {
+        await hub.request(job.accountId, EXECUTOR_METHODS.cancel, { jobId });
+        return 'sent';
+      } catch (error: unknown) {
+        if (error instanceof ChannelError && (error.code === EXECUTOR_OFFLINE_CODE || error.code === EXECUTOR_CONNECTION_LOST_CODE)) {
+          job.cancelWindow?.();
+          job.cancelWindow = null;
+          if ((job.state as JobState) !== 'ended') await conclude(job, MANUAL_STOP_CODE, message);
+          return 'offline';
+        }
+        return 'sent';
+      }
+    },
     async answer(accountId, method, payload) {
       switch (method) {
         case EXECUTOR_METHODS.event: {

@@ -9,6 +9,7 @@
 // An identity therefore needs all three: the console user name, and the stored account and 账套 (account set).
 
 import { evaluateChromiumPage, listChromiumPages } from './chromium';
+import { sleep, throwIfAborted } from './pace';
 import { ExecutorError, safeUrl, type ChromiumPage } from './page';
 
 export const DEFAULT_ERP_ORIGIN = 'http://erp.antute.com.cn';
@@ -96,11 +97,13 @@ export async function probeIdentity({
   listTabs = (() => listChromiumPages()) as (options: { origin: string; transport: unknown }) => Promise<Page[]>,
   evaluate = ((page: Page, expression: string) => evaluateChromiumPage(page as ChromiumPage, expression, { timeoutMs: 10_000 })) as (page: Page, expression: string, options: { origin: string; timeoutMs: number }) => Promise<Observation>,
   pollMs = 1000,
+  signal,
 }: {
   origin?: string; waitMs?: number; transport?: string | { kind?: string; transport?: string };
   listTabs?: (options: { origin: string; transport: unknown }) => Promise<Page[]>;
   evaluate?: (page: Page, expression: string, options: { origin: string; timeoutMs: number }) => Promise<Observation>;
   pollMs?: number;
+  signal?: AbortSignal;
 } = {}): Promise<ProbeResult> {
   const deadline = Date.now() + waitMs;
   let last: { observed: Observation; errors: string[] } | null = null;
@@ -111,6 +114,7 @@ export async function probeIdentity({
   const where = cdp ? '为这次报销打开的标签页' : '系统默认浏览器';
 
   do {
+    throwIfAborted(signal);
     const pages = (await listTabs({ origin, transport })).filter((t) => sameOrigin(t.url, origin));
     if (pages.length === 0) {
       return { status: 'no_tab', origin, ...(reportedTransport ? { transport: reportedTransport } : {}), hint: `请在${where}中打开 ${erpEntryOf(origin)} 并登录` };
@@ -153,7 +157,7 @@ export async function probeIdentity({
       return { status: 'unknown', origin, observed: null, errors, hint: `${where}里的 ERP 页面全都读不出来；请人工看一眼这个窗口` };
     }
     if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await sleep(pollMs, signal);
   } while (Date.now() < deadline);
 
   if (unsettled) return unsettled;

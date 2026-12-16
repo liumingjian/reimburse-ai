@@ -137,6 +137,7 @@ export const TASK_ACTIONS = [
   'submit_project_assignment',
   'confirm_review',
   'start_erp_write',
+  'cancel_erp_job',
   'reconcile',
   'hand_off',
   'refill',

@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, test, vi } from 'vitest';
 import { App } from '../App';
 import { AppProvider } from '../adapter/context';
 import { AppStore } from '../adapter/store';
@@ -195,6 +195,7 @@ describe('对账', () => {
       readback: emptyReadback(),
       reconcile: {
         status: 'pending',
+        running: false,
         bucket: null,
         action: null,
         actionCode: null,
@@ -237,5 +238,38 @@ describe('对账', () => {
     // 建议原地等待（未知）时转人工一直是允许的：卡住的人总得能交给人处理。
     const t1 = await adapter.getSnapshot('T1');
     expect((await adapter.handOff('T1', t1.step.stepToken)).ok).toBe(true);
+  });
+
+  test('对账运行中：显示刷新状态、运行提示横幅与吸底停止对账，确认后调用 cancelErpJob', async () => {
+    const base = t2Snapshot();
+    const runningSnapshot = withAllowedActions({
+      ...base,
+      step: { kind: 'none', stepToken: 'tok-reconciling' },
+      reconcile: { ...base.reconcile, running: true, allowedActions: [] },
+    });
+    const adapter = createMockAdapter({ seed: null, fault: null });
+    const cancelSpy = vi.spyOn(adapter, 'cancelErpJob').mockResolvedValue({
+      ok: true,
+      snapshot: withAllowedActions({ ...base, reconcile: { ...base.reconcile, running: false, banner: '你手动停止了本次对账。对账只读，未改动报销系统，已保留此前对账记录。' } }),
+    });
+    const store = new AppStore(adapter, { validate: false });
+    render(
+      <AppProvider store={store}>
+        <ReconcilePage snapshot={runningSnapshot} />
+      </AppProvider>,
+    );
+
+    expect(screen.getByRole('button', { name: '刷新状态' })).toBeTruthy();
+    expect(screen.getByText('正在只读核对报销系统里的这张报销单。')).toBeTruthy();
+    expect(screen.getByTestId('reconcile-status').textContent).toBe('正在对账');
+
+    const barRegion = screen.getByRole('region', { name: '停止对账' });
+    fireEvent.click(within(barRegion).getByRole('button', { name: '停止对账' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '停止本次对账？' });
+    expect(dialog.closest('.cds--modal--danger')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止对账' }));
+
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith(base.task.taskId));
   });
 });

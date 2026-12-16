@@ -104,6 +104,7 @@ export const HTTP_ENDPOINTS = {
   reparseMaterial: action('reparse-material', 'materialId', 'stepToken'),
   setTaskHomeCity: action('set-home-city', 'homeCity', 'stepToken'),
   startErpWrite: action('start-erp-write', 'stepToken'),
+  cancelErpJob: action('cancel-erp-job'),
   reconcile: action('reconcile', 'stepToken'),
   handOff: action('hand-off', 'stepToken'),
   refill: action('refill', 'stepToken'),

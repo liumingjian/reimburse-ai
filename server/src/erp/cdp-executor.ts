@@ -25,11 +25,11 @@ export function dataDirBlobs(dataDir: string): BlobSource {
 }
 
 /** Sign in on the ERP login page with the account's 凭据, as the 本地执行器 does; nothing to sign in with, no port. */
-function signInWith(erpOrigin: string, credentials: ErpCredentials | null) {
+function signInWith(erpOrigin: string, credentials: ErpCredentials | null, signal?: AbortSignal) {
   if (!credentials) return {};
   return {
     signIn: async (session: CdpSession) => {
-      const outcome = await signIn(session, { origin: erpOrigin, credentials });
+      const outcome = await signIn(session, { origin: erpOrigin, credentials, ...(signal ? { signal } : {}) });
       return outcome.ok ? { ok: true as const } : { ok: false as const, code: outcome.code, message: outcome.message };
     },
   };
@@ -37,11 +37,11 @@ function signInWith(erpOrigin: string, credentials: ErpCredentials | null) {
 
 /** The read-only 对账 job on the same dedicated Chromium; it never starts the browser (nothing to reconcile without it). */
 export function cdpReconcileExecutor({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): ReconcileExecutor {
-  return (plan, channel, options) => runReconcileJob(plan, { browser: cdpBrowser(cdpPortOf(env)), channel, probeWaitMs: 0, ...signInWith(plan.erpOrigin, options?.credentials ?? null) });
+  return (plan, channel, options) => runReconcileJob(plan, { browser: cdpBrowser(cdpPortOf(env)), channel, probeWaitMs: 0, ...(options?.signal ? { signal: options.signal } : {}), ...signInWith(plan.erpOrigin, options?.credentials ?? null, options?.signal) });
 }
 
 export function cdpFillExecutor({ dataDir, env = process.env }: { dataDir: string; env?: NodeJS.ProcessEnv }): FillExecutor {
-  return async (plan, channel, { credentials }) => {
+  return async (plan, channel, { credentials, signal }) => {
     const port = cdpPortOf(env);
     let launchError: Error | null = null;
     if (env['BAOX_ERP_CHROMIUM'] !== 'off') {
@@ -74,7 +74,7 @@ export function cdpFillExecutor({ dataDir, env = process.env }: { dataDir: strin
       const message = launchError.message;
       browser.listPages = async () => { throw new ExecutorError('CHROMIUM_CDP_UNAVAILABLE', `报销专用浏览器没有就绪（自动化端口 ${port}）：${message}`); };
     }
-    return runFillJob(plan, { browser, blobs: dataDirBlobs(dataDir), channel, probeWaitMs: 30_000, ...signInWith(plan.erpOrigin, credentials) });
+    return runFillJob(plan, { browser, blobs: dataDirBlobs(dataDir), channel, probeWaitMs: 30_000, ...(signal ? { signal } : {}), ...signInWith(plan.erpOrigin, credentials, signal) });
   };
 }
 

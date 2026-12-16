@@ -520,6 +520,7 @@
   },
   "erp": {
     "status": "idle",
+    "attempted": false,
     "steps": [],
     "currentStage": null,
     "progress": null,
@@ -542,6 +543,7 @@
   },
   "reconcile": {
     "status": "none",
+    "running": false,
     "bucket": null,
     "action": null,
     "actionCode": null,

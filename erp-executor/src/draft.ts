@@ -10,7 +10,7 @@
 import { evalIn, type CdpSession } from './cdp';
 import { queryRows } from './catalog';
 import { HIT_JS, clickReach, type Reach } from './hit';
-import { waitFor } from './pace';
+import { ManualStopError, waitFor } from './pace';
 import { ExecutorError } from './page';
 import { DRAFT_MARK, type DraftRow, type ExecutorEvent, type ReconcilePlan } from './protocol';
 
@@ -102,7 +102,10 @@ const viewSnippet = (id: string) => `(async () => {
 /** One bill as ERP's model holds it, by 内码 (WebAPI View, read-only). Null when ERP did not return it. */
 export async function viewDraft(session: CdpSession, id: string): Promise<Record<string, unknown> | null> {
   if (!/^\d+$/.test(id)) return null;
-  const out = await evalIn<{ parsed: any }>(session, viewSnippet(id), { timeout: 30_000 }).catch(() => null);
+  const out = await evalIn<{ parsed: any }>(session, viewSnippet(id), { timeout: 30_000 }).catch((error: unknown) => {
+    if (error instanceof ManualStopError) throw error;
+    return null;
+  });
   const data = out?.parsed?.Result?.Result;
   return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
 }

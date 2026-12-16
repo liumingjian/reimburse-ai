@@ -11,7 +11,7 @@
 
 import { EXECUTOR_VERSION, type ChannelMessage } from '@baox/contract';
 import type { ExecutorChannel, ExecutorEvent, FillPlan, ReconcilePlan, ResultEvent } from '@baox/erp-executor/protocol';
-import { EXECUTOR_METHODS, FillRequestSchema, JobEventRequestSchema, ReconcileRequestSchema, ResumeVerdictSchema, TrySignInRequestSchema, wireChannel, type FillRequest, type PageObservation, type ResumeVerdict, type TrySignInAnswer, type TrySignInRequest } from '@baox/erp-executor/wire';
+import { CancelRequestSchema, EXECUTOR_METHODS, FillRequestSchema, JobEventRequestSchema, ReconcileRequestSchema, ResumeVerdictSchema, TrySignInRequestSchema, wireChannel, type CancelAnswer, type FillRequest, type PageObservation, type ResumeVerdict, type TrySignInAnswer, type TrySignInRequest } from '@baox/erp-executor/wire';
 import type { ExecutorHub } from '../../channel/channel';
 
 export type FillRunner = (plan: FillPlan, channel: ExecutorChannel, trigger: FillRequest['trigger']) => Promise<ResultEvent>;
@@ -45,7 +45,9 @@ class FakeRequestFailed extends Error {
   }
 }
 
-export function fakeLocalExecutor(channel: ExecutorHub, token: string, runners: { fill?: FillRunner; reconcile?: ReconcileRunner; trySignIn?: TrySignInRunner }): FakeLocalExecutor {
+export type CancelRunner = (jobId: string) => Promise<CancelAnswer> | CancelAnswer;
+
+export function fakeLocalExecutor(channel: ExecutorHub, token: string, runners: { fill?: FillRunner; reconcile?: ReconcileRunner; trySignIn?: TrySignInRunner; cancel?: CancelRunner }): FakeLocalExecutor {
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   const asked: Array<{ method: string; payload: unknown }> = [];
   const sent: ExecutorEvent[] = [];
@@ -92,7 +94,8 @@ export function fakeLocalExecutor(channel: ExecutorHub, token: string, runners: 
     }
   }
 
-  async function serve(method: string, payload: unknown): Promise<ResultEvent | TrySignInAnswer> {
+  async function serve(method: string, payload: unknown): Promise<ResultEvent | TrySignInAnswer | CancelAnswer> {
+    if (method === EXECUTOR_METHODS.cancel && runners.cancel) return runners.cancel(CancelRequestSchema.parse(payload).jobId);
     if (method === EXECUTOR_METHODS.trySignIn && runners.trySignIn) return runners.trySignIn(TrySignInRequestSchema.parse(payload));
     if (method === EXECUTOR_METHODS.fill && runners.fill) {
       const { plan, trigger } = FillRequestSchema.parse(payload);
