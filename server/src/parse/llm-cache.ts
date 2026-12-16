@@ -22,17 +22,23 @@ export type LlmParseCache = {
 
 const now = () => `${new Date().toISOString().slice(0, 19)}Z`;
 
-// Combines the configured L2 prompt version with the L1 layout/parserVersion when L1 anchored the material, so either
-// bumping the prompt version OR upgrading the underlying L1 layout invalidates stale cache entries cleanly.
-export function cachePromptVersion(promptVersionOrConfig: string | Pick<LlmConfig, 'promptVersion'>, l1: ParseOutcome): string {
+// Combines the configured L2 prompt version (and optional reasoningEffort) with the L1 layout/parserVersion when L1
+// anchored the material, so bumping the prompt version, changing reasoning effort, OR upgrading the underlying L1
+// layout invalidates stale cache entries cleanly.
+export function cachePromptVersion(
+  promptVersionOrConfig: string | Pick<LlmConfig, 'promptVersion' | 'reasoningEffort'>,
+  l1: ParseOutcome,
+): string {
   const base =
     typeof promptVersionOrConfig === 'string'
       ? promptVersionOrConfig
       : (promptVersionOrConfig.promptVersion ?? LLM_PROMPT_VERSION);
+  const effort = typeof promptVersionOrConfig === 'string' ? undefined : promptVersionOrConfig.reasoningEffort;
+  const scoped = effort ? `${base}|effort=${effort}` : base;
   if (l1.outcome === 'recognised') {
-    return `${base}|${l1.kind}/${l1.layout}@${l1.parserVersion}`;
+    return `${scoped}|${l1.kind}/${l1.layout}@${l1.parserVersion}`;
   }
-  return base;
+  return scoped;
 }
 
 export function createLlmCache(db: Db): LlmParseCache {

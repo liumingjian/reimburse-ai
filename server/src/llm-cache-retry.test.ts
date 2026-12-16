@@ -172,6 +172,9 @@ describe('0031_llm_cache_and_reparse migration and SQLite L2 cache', () => {
       const l1v5: ParseOutcome = { ...reparsed, layout: 'labelled', parserVersion: '5' };
       const l1v6: ParseOutcome = { ...reparsed, layout: 'labelled', parserVersion: '6' };
       expect(cachePromptVersion('1', l1v5)).not.toBe(cachePromptVersion('1', l1v6));
+      expect(cachePromptVersion({ promptVersion: '1' }, l1v5)).not.toBe(
+        cachePromptVersion({ promptVersion: '1', reasoningEffort: 'high' }, l1v5),
+      );
 
       const updated: ParseOutcome = { ...reparsed, kindLabel: '更新后的酒店结账单' };
       await cache.put({ blobSha256: sha, promptVersion: pv, modelId: 'model-a', modality: 'text', outcome: updated });

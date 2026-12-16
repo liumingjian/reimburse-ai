@@ -4,6 +4,9 @@ import { isModelSource } from '@baox/contract';
 // Absent `BAOX_LLM_BASE_URL` (or missing both model IDs) disables L2 cleanly so 材料盘点 stays purely local L1.
 
 export type LlmModality = 'text' | 'vision';
+export type LlmReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+const REASONING_EFFORTS: ReadonlySet<string> = new Set<LlmReasoningEffort>(['minimal', 'low', 'medium', 'high', 'xhigh']);
 
 export type LlmConfig = {
   baseUrl: string;
@@ -13,6 +16,8 @@ export type LlmConfig = {
   timeoutMs: number;
   // Bounded outbound L2 concurrency (1..4); consumed by #484 concurrent L2 coordinator.
   concurrency: number;
+  // Optional OpenAI-compatible `reasoning_effort` parameter (`BAOX_LLM_REASONING_EFFORT`).
+  reasoningEffort?: LlmReasoningEffort;
   // Optional prompt/parser cache version override (defaults to `LLM_PROMPT_VERSION`).
   promptVersion?: string;
 };
@@ -52,12 +57,18 @@ function parseConcurrency(raw: string | undefined): number {
   return Math.min(MAX_LLM_CONCURRENCY, Math.max(MIN_LLM_CONCURRENCY, Math.floor(parsed)));
 }
 
+function parseReasoningEffort(raw: string | undefined): LlmReasoningEffort | undefined {
+  const normalized = raw?.trim().toLowerCase() ?? '';
+  return REASONING_EFFORTS.has(normalized) ? (normalized as LlmReasoningEffort) : undefined;
+}
+
 export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
   const baseUrl = parseHttpBaseUrl(env['BAOX_LLM_BASE_URL']);
   if (!baseUrl) return null;
   const textModel = env['BAOX_LLM_TEXT_MODEL']?.trim() ?? '';
   const visionModel = env['BAOX_LLM_VISION_MODEL']?.trim() ?? '';
   if (!textModel && !visionModel) return null;
+  const reasoningEffort = parseReasoningEffort(env['BAOX_LLM_REASONING_EFFORT']);
   return {
     baseUrl,
     apiKey: env['BAOX_LLM_API_KEY']?.trim() ?? '',
@@ -65,6 +76,7 @@ export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfi
     visionModel,
     timeoutMs: parsePositiveInt(env['BAOX_LLM_TIMEOUT_MS'], DEFAULT_LLM_TIMEOUT_MS),
     concurrency: parseConcurrency(env['BAOX_LLM_CONCURRENCY']),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 }
 

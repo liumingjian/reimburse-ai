@@ -467,6 +467,8 @@ it('ships a unit whose host files sit under the production deploy root', () => {
     expect(value!.startsWith(`${NATIVE_PROFILE.deployRoot}/`), name).toBe(true);
     expect(value, name).not.toContain('..');
   }
+  const envFile = /^EnvironmentFile=-(.+)$/mu.exec(unit)?.[1];
+  expect(envFile).toBe(`${NATIVE_PROFILE.deployRoot}/etc/llm.env`);
 });
 
 function writeWorkspaceSource(repository: string): void {
