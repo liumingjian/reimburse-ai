@@ -87,6 +87,35 @@ describe('ride-hailing invoice + 高德 itinerary', () => {
     expect(snapshot.inventory.ungroupedMaterialIds).toEqual([]);
   });
 
+  it('pairs a parent-class *生产生活服务*代订车服务费 invoice with its 高德 itinerary instead of defaulting to 招待费', async () => {
+    const inner = presetParser();
+    await rebooted({
+      parser: {
+        close: inner.close,
+        async parse(input) {
+          const outcome = await inner.parse(input);
+          if (input.fileName !== sample('m03').name || outcome.outcome !== 'recognised') return outcome;
+          return {
+            ...outcome,
+            candidates: outcome.candidates.map((c) => (c.key === 'itemName' ? { ...c, value: '*生产生活服务*代订车服务费' } : c)),
+          };
+        },
+      },
+    });
+    const { reached: snapshot } = await scenario(server, signedIn).at('project', { materials: ['m03', 'm04'] });
+    const invoice = byFileName(snapshot, sample('m03').name);
+    const itinerary = byFileName(snapshot, sample('m04').name);
+
+    expect(invoice).toMatchObject({ kind: 'vat_invoice', categoryLabel: '市内交通', role: 'primary_voucher', status: 'ok', linkedMaterialIds: [itinerary.materialId] });
+    expect(itinerary).toMatchObject({ kind: 'ride_itinerary', layout: 'amap', role: 'reference', status: 'ok', linkedMaterialIds: [invoice.materialId] });
+    expect(snapshot.pendingItems).toEqual([]);
+    expect(snapshot.lines).toHaveLength(3);
+    for (const line of snapshot.lines) {
+      expect(line).toMatchObject({ voucherMaterialId: invoice.materialId, referenceMaterialIds: [itinerary.materialId], category: { code: 'remote_city_transport', label: '外地市内交通' } });
+    }
+    expect(snapshot.inventory.ungroupedMaterialIds).toEqual([]);
+  });
+
   it('legs that do not conserve raise one allocation 待确认项 and form no line for that invoice', async () => {
     await rebooted({ parser: skewedItinerary('segments[2].amount', '21.66') });
     const { reached: snapshot } = await scenario(server, signedIn).at('pending', { materials: ['m03', 'm04', 'm07'] });

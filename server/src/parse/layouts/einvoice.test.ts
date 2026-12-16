@@ -266,6 +266,32 @@ describe('vat_invoice/einvoice', () => {
     expect(diningVals['itemName']).toBe('*生产生活服务*餐费');
     expect(KINDS.vat_invoice.categoryLabel(diningVals)).toBe('招待费');
 
+    const wrappedRideBooking = makeParentInvoice([
+      ['*生产生活服务*代订车服', 13, 675, 108], ['个', 198, 675, 9], ['1.00', 280, 675, 18], ['100.00', 330, 675, 27], ['100.00', 400, 675, 27], ['6%', 467, 675, 14], ['6.00', 555, 675, 18],
+      ['务费', 13, 663, 18],
+    ]);
+    const rideBookingOut = dispatch(wrappedRideBooking, LAYOUTS);
+    if (rideBookingOut.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(rideBookingOut)}`);
+    expect(rideBookingOut).toMatchObject({ kind: 'vat_invoice', layout: 'einvoice', missing: [] });
+    const rideBookingVals = Object.fromEntries(rideBookingOut.candidates.map((c) => [c.key, c.value]));
+    expect(rideBookingVals['itemName']).toBe('*生产生活服务*代订车服务费');
+    expect(KINDS.vat_invoice.categoryLabel(rideBookingVals)).toBe('市内交通');
+
+    const bundledBeforeRideBooking = makeParentInvoice([
+      ['*经纪代理服务*平台服务费', 13, 675, 110], ['次', 198, 675, 9], ['1', 286, 675, 6], ['10.00', 330, 675, 22], ['10.00', 400, 675, 22], ['6%', 467, 675, 14], ['0.60', 555, 675, 18],
+      ['*生产生活服务*代订车服务费', 13, 655, 120], ['个', 198, 655, 9], ['1', 286, 655, 6], ['90.00', 330, 655, 22], ['90.00', 400, 655, 22], ['6%', 467, 655, 14], ['5.40', 555, 655, 18],
+    ]);
+    const bundledRideOut = dispatch(bundledBeforeRideBooking, LAYOUTS);
+    if (bundledRideOut.outcome !== 'recognised') throw new Error(`expected recognised, got ${JSON.stringify(bundledRideOut)}`);
+    const bundledRideVals = Object.fromEntries(bundledRideOut.candidates.map((c) => [c.key, c.value]));
+    expect(bundledRideVals['itemName']).toBe('*生产生活服务*代订车服务费');
+    expect(KINDS.vat_invoice.categoryLabel(bundledRideVals)).toBe('市内交通');
+    expect(bundledRideOut.findings).toContainEqual({
+      kind: 'advisory',
+      code: 'bundled_items',
+      message: '这张发票还开了：*经纪代理服务*平台服务费，价税合计把它们一起算了。',
+    });
+
     // Non-dining parent-class items are recognised as valid 全电发票 and default to 招待费 (ADR-0045), never misread as
     // accommodation or explicit dining.
     const nonDining = makeParentInvoice([
