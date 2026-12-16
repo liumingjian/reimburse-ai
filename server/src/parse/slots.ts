@@ -120,14 +120,18 @@ export const itemParts = (itemName: string | undefined) => /^\*([^*]+)\*(.*)$/.e
 // service, the way 生产生活服务 has to name 住宿费.
 const PASSENGER_TRANSPORT = /^(客运|网约车|出租车|打车|专车|快车|乘车)/;
 
-// Parent-class `生产生活服务` covers many unrelated services (保洁、会议、设备维修), so only explicit accommodation
-// and dining descriptions map to v1 categories. A trailing bracket/digit/currency boundary blocks compound product
-// names such as `餐饮服务设备` or `住宿服务设备` while allowing parenthetical notes (and unsplit fallback rows).
+// Parent-class `生产生活服务` covers many unrelated services (保洁、会议、设备维修), so only explicit accommodation,
+// passenger-transport / ride-booking (e.g. aggregator `*生产生活服务*代订车服务费`), and dining descriptions map to v1
+// categories. A trailing bracket/digit/currency boundary blocks compound product names such as `餐饮服务设备`,
+// `住宿服务设备` or `代订车服务设备` while allowing parenthetical notes (and unsplit fallback rows).
 const PARENT_ACCOMMODATION = /^(?:(?:预订|代订)?住宿费|(?:预订|代订)?住宿服务(?=$|[（(0-9¥￥]))/;
+const PARENT_PASSENGER_TRANSPORT =
+  /^(?:(?:预订|代订)(?:用)?车|(?:预订|代订)?(?:客运|网约车|出租车|打车|专车|快车|乘车))(?:服务费|服务|费)(?=$|[（(0-9¥￥])/;
 const PARENT_HOSPITALITY = /^(?:餐饮服务|餐饮费|餐费)(?=$|[（(0-9¥￥])/;
 
 // Explicit VAT item categories by fine 税收分类 (`*住宿服务*`, `*运输服务*`, `*餐饮服务*`) or guarded parent class
-// (`*交通运输服务*` passenger transport, `*生产生活服务*` accommodation/dining). Returns null for all other items so:
+// (`*交通运输服务*` passenger transport, `*生产生活服务*` accommodation/ride-booking/dining). Returns null for all other
+// items so:
 // 1. multi-row invoices (e.g. ride-hailing + `*经纪代理服务*平台服务费`, #201) always anchor on the explicit service row;
 // 2. only explicit dining invoices require a 餐饮小票 (`isDiningVatItem`), per ADR-0045.
 export function explicitVatItemCategory(itemName: string | undefined): ExpenseCategory | null {
@@ -138,6 +142,7 @@ export function explicitVatItemCategory(itemName: string | undefined): ExpenseCa
   if (taxClass === '餐饮服务') return CATEGORIES.hospitality;
   if (taxClass === '生产生活服务') {
     if (PARENT_ACCOMMODATION.test(description)) return CATEGORIES.accommodation;
+    if (PARENT_PASSENGER_TRANSPORT.test(description)) return CATEGORIES.city_transport;
     return PARENT_HOSPITALITY.test(description) ? CATEGORIES.hospitality : null;
   }
   if (taxClass === '运输服务') return CATEGORIES.city_transport;

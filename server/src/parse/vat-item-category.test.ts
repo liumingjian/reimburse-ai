@@ -23,8 +23,50 @@ it('maps printed parent-class accommodation descriptions to explicit accommodati
   }
 });
 
-it.each(['餐饮设备维修', '餐饮服务设备', '住宿设备维修', '住宿服务设备', '餐具', '保洁服务', '会议费', '预订服务费'])(
-  'defaults non-accommodation, non-dining parent-class %s to hospitality without treating it as explicit dining (ADR-0045)',
+it('maps printed parent-class passenger transport and ride-booking descriptions to explicit city transport', () => {
+  for (const item of [
+    '*生产生活服务*代订车服务费',
+    '*生产生活服务*代订车费',
+    '*生产生活服务*代订车服务',
+    '*生产生活服务*预订车服务费',
+    '*生产生活服务*预订车费',
+    '*生产生活服务*代订用车服务费',
+    '*生产生活服务*预订用车费',
+    '*生产生活服务*代订网约车服务费',
+    '*生产生活服务*网约车服务费',
+    '*生产生活服务*打车费',
+    '*生产生活服务*出租车服务费',
+    '*生产生活服务*客运服务费',
+    '*生产生活服务*代订车服务费（网约车）',
+  ]) {
+    expect(explicitVatItemCategory(item)).toBe(CATEGORIES.city_transport);
+    expect(vatItemCategory(item)).toBe(CATEGORIES.city_transport);
+    expect(isDiningVatItem(item)).toBe(false);
+  }
+});
+
+it.each([
+  '餐饮设备维修',
+  '餐饮服务设备',
+  '住宿设备维修',
+  '住宿服务设备',
+  '餐具',
+  '保洁服务',
+  '会议费',
+  '预订服务费',
+  '代订服务费',
+  '代订车位费',
+  '代订车票',
+  '代订车票服务费',
+  '代订车服务设备',
+  '网约车服务设备',
+  '租车费',
+  '停车费',
+  '洗车服务',
+  '修车费',
+  '代驾服务费',
+])(
+  'defaults non-accommodation, non-transport, non-dining parent-class %s to hospitality without treating it as explicit dining (ADR-0045)',
   (description) => {
     const item = `*生产生活服务*${description}`;
     expect(explicitVatItemCategory(item)).toBeNull();
