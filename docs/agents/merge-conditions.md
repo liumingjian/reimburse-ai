@@ -32,9 +32,11 @@ gate; name it in the PR description so the next full run is read against it.
 A change that fixes a red `main` runs `standard` plus the specs that were red (`pnpm test:e2e <spec>...`), not the whole
 suite.
 
-GitHub does not enforce CI here (no branch protection on this plan), so the merge command waits for it. Run this as
-one background command: `gh pr checks N --watch --fail-fast && gh pr merge N --merge`. After a merge, merge the target
-into the next PR's branch and let its CI pass again before merging that PR.
+GitHub does not enforce CI here (no branch protection on this plan). For Tier 1/2 changes, the local gate on the merge
+result is authoritative — merge immediately once the local gate passes without waiting on GitHub Actions. Wait for
+remote CI (`gh pr checks N --watch --fail-fast && gh pr merge N --merge`) only for Tier 3 changes (dependencies,
+workflows, contract/DB schema, or pre-deploy `/deploy-intranet`). After a merge, merge the target into the next PR's
+branch and re-run the local gate before merging that PR.
 
 ## Why e2e is not on every merge
 
