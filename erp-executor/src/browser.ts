@@ -49,10 +49,38 @@ async function reachable(port: number): Promise<boolean> {
 // this package was taken on.
 const HEADLESS_WINDOW = '1920,1080';
 
+// Chrome 154+ defaults to Balanced HTTPS-First Mode (`HttpsFirstBalancedModeAutoEnable`) and `HttpsUpgrades`, which
+// auto-upgrade public `http://` ERP URLs to `https://` and fail with `net::ERR_BLOCKED_BY_CLIENT`
+// (`chrome-error://chromewebdata/`) when the ERP has no trusted HTTPS certificate. Keep all disabled features in one
+// flag (Chromium's last `--disable-features` wins) and exempt non-loopback `http:` origins with
+// `--unsafely-treat-insecure-origin-as-secure` so future Chrome versions that retire feature kill-switches still load.
+const DISABLED_FEATURES = [
+  'Translate',
+  'HttpsUpgrades',
+  'HttpsFirstBalancedModeAutoEnable',
+  'HttpsFirstModeV2ForEngagedSites',
+  'HttpsFirstModeV2ForTypicallySecureUsers',
+].join(',');
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function insecureHttpOrigin(openUrl: string): string | null {
+  try {
+    const parsed = new URL(openUrl);
+    if (parsed.protocol !== 'http:' || LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 /** The command line `ensureChromium` starts Chromium with. Headed unless `headless` is asked for. */
 export function chromiumArgs({ port, profileDir, openUrl, headless = false, extraArgs = [] }: { port: number; profileDir: string; openUrl: string; headless?: boolean; extraArgs?: readonly string[] }): string[] {
+  const insecureOrigin = insecureHttpOrigin(openUrl);
   return [
-    `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check', '--disable-features=Translate',
+    `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check',
+    `--disable-features=${DISABLED_FEATURES}`,
+    ...(insecureOrigin ? [`--unsafely-treat-insecure-origin-as-secure=${insecureOrigin}`] : []),
     ...(headless ? ['--headless=new', `--window-size=${HEADLESS_WINDOW}`] : []),
     ...extraArgs,
     openUrl,

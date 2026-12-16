@@ -5,13 +5,22 @@ import { chromiumArgs, findChrome } from './browser';
 const base = { port: 9333, profileDir: '/tmp/profile', openUrl: 'http://erp.example/k3cloud/html5/index.aspx' };
 
 describe('chromiumArgs', () => {
-  it('starts headed by default, with the URL last', () => {
+  it('starts headed by default, disables HTTPS-First upgrades for an HTTP ERP, and puts the URL last', () => {
     const args = chromiumArgs(base);
     expect(args).toEqual([
       '--remote-debugging-port=9333', '--user-data-dir=/tmp/profile', '--no-first-run', '--no-default-browser-check',
-      '--disable-features=Translate', 'http://erp.example/k3cloud/html5/index.aspx',
+      '--disable-features=Translate,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers',
+      '--unsafely-treat-insecure-origin-as-secure=http://erp.example',
+      'http://erp.example/k3cloud/html5/index.aspx',
     ]);
     expect(args.some((arg) => arg.startsWith('--headless'))).toBe(false);
+  });
+
+  it('omits --unsafely-treat-insecure-origin-as-secure for HTTPS and loopback URLs', () => {
+    for (const openUrl of ['https://erp.example/k3cloud/html5/index.aspx', 'http://127.0.0.1:8080/k3cloud/html5/index.aspx', 'http://localhost:8080/k3cloud/html5/index.aspx']) {
+      const args = chromiumArgs({ ...base, openUrl });
+      expect(args.some((arg) => arg.startsWith('--unsafely-treat-insecure-origin-as-secure'))).toBe(false);
+    }
   });
 
   it('adds the new headless mode and a desktop-sized window only when asked', () => {
